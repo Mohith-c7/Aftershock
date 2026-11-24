@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aftershock"
+version = "0.1.0"
+description = "Turn one security fix into validated Semgrep rules and hunt for variants of the same bug."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+  "anthropic>=2.0",
+  "httpx>=0.27",
+  "typer>=0.12",
+  "pyyaml>=6",
+]
+# Semgrep is an external CLI dependency: `pip install semgrep` (or brew/docker). Not pinned here
+# because its wheels are platform-specific and pip may try to build it from source.
+
+[project.optional-dependencies]
+web = ["fastapi>=0.110", "uvicorn>=0.29", "jinja2>=3.1"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+aftershock = "aftershock.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+aftershock = ["web/templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["network: test needs internet access"]

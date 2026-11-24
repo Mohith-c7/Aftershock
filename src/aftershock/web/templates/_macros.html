@@ -1,0 +1,10 @@
+{% macro badge(status) -%}
+<span class="badge b-{{ status }}">{{ status }}</span>
+{%- endmacro %}
+
+{% macro filters(base, current, statuses) -%}
+<p class="filters">Filter:
+  <a href="{{ base }}" class="{{ 'active' if not current }}">all</a>
+  {% for s in statuses %}<a href="{{ base }}?status={{ s }}" class="{{ 'active' if current == s }}">{{ s }}</a>{% endfor %}
+</p>
+{%- endmacro %}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge, filters %}
+{% block title %}Rules{% endblock %}
+{% block content %}
+<h1>Rules <span class="muted">({{ rules|length }}){% if advisory %} for {{ advisory }}{% endif %}</span></h1>
+{{ filters("/rules", status, statuses) }}
+{% if rules %}
+<table>
+  <tr><th>#</th><th>Rule</th><th>Advisory</th><th>Language</th><th>Status</th><th>Rounds</th><th>Validation (pre / post / mutant)</th></tr>
+  {% for r in rules %}
+  <tr>
+    <td>{{ r.id }}</td>
+    <td><a href="/rules/{{ r.id }}">{{ r.rule_id }}</a></td>
+    <td><a href="{{ osv_link(r.advisory_id) }}">{{ r.advisory_id }}</a></td>
+    <td>{{ r.language }}</td>
+    <td>{{ badge(r.status) }}</td>
+    <td>{{ r.rounds }}</td>
+    <td>{% if r.validation %}{{ r.validation.matches_before }} / {{ r.validation.matches_after }} / {{ r.validation.matches_mutant }}
+      {{ badge("pass" if r.validation.passed else "fail") }}{% else %}<span class="muted">not run</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">No rules{% if status %} with status {{ status }}{% endif %}.</p>
+{% endif %}
+{% endblock %}

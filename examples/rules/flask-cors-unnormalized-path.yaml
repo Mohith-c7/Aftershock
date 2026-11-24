@@ -1,0 +1,30 @@
+rules:
+- id: unnormalized-request-path-matched
+  mode: taint
+  pattern-sources:
+  - pattern: flask.request.path
+  pattern-sinks:
+  - patterns:
+    - pattern-either:
+      - pattern: $MATCH($PATH, $RULE)
+      - pattern: re.match($RULE, $PATH, ...)
+      - pattern: re.search($RULE, $PATH, ...)
+      - pattern: $COMPILED.match($PATH, ...)
+    - metavariable-regex:
+        metavariable: $MATCH
+        regex: (?i).*match.*
+    - focus-metavariable: $PATH
+  pattern-sanitizers:
+  - pattern-either:
+    - pattern: urllib.parse.unquote(...)
+    - pattern: urllib.parse.unquote_plus(...)
+    # also catch imports Semgrep cannot resolve (e.g. inside try/except ImportError)
+    - pattern: unquote(...)
+    - pattern: unquote_plus(...)
+    - pattern: posixpath.normpath(...)
+    - pattern: os.path.normpath(...)
+  message: >-
+    The raw (still URL-encoded) request path is matched against an access/CORS rule.
+    Encoded characters such as %2e%2e can bypass the rule; decode/normalize the path first.
+  severity: WARNING
+  languages: [python]

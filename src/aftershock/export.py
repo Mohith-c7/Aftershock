@@ -1,0 +1,207 @@
+"""Export validated rules as a Semgrep rule pack, and findings as SARIF 2.1.0."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import yaml
+
+from aftershock import __version__
+from aftershock.models import Advisory, Finding, Rule
+
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+INFORMATION_URI = "https://github.com/aftershock/aftershock"
+OSV_URL = "https://osv.dev/vulnerability/{}"
+
+_SEVERITY_LEVELS = {
+    "CRITICAL": "error",
+    "HIGH": "error",
+    "MODERATE": "warning",
+    "MEDIUM": "warning",
+    "LOW": "note",
+}
+
+
+def pack_rule_id(advisory_id: str, original_id: str) -> str:
+    """Stable, globally unique rule id used in the pack and in SARIF."""
+    return f"aftershock.{advisory_id.lower()}.{original_id}"
+
+
+def osv_link(advisory_id: str) -> str:
+    """Link to the advisory on osv.dev."""
+    return OSV_URL.format(advisory_id)
+
+
+def normalize_cwe(cwe: str) -> str:
+    """Normalize '22', 'cwe-22' or 'CWE-22' to the Semgrep convention 'CWE-22'."""
+    cwe = cwe.strip().upper()
+    return cwe if cwe.startswith("CWE-") else f"CWE-{cwe}"
+
+
+def severity_level(severity: str) -> str:
+    """Map an advisory severity label to a SARIF level (default: error)."""
+    return _SEVERITY_LEVELS.get(severity.strip().upper(), "error")
+
+
+def _validation_meta(rule: Rule) -> dict:
+    v = rule.validation
+    if v is None:
+        return {"before": None, "after": None, "mutant": None}
+    return {"before": v.matches_before, "after": v.matches_after, "mutant": v.matches_mutant}
+
+
+def _as_list(value: object) -> list:
+    """Metadata values may be a scalar or a list; always return a new list."""
+    if value is None or value == "":
+        return []
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _enrich(sem_rule: dict, rule: Rule, advisory: Advisory | None) -> dict:
+    """Return a copy of one Semgrep rule dict with a pack id and Aftershock metadata."""
+    out = dict(sem_rule)
+    original_id = str(sem_rule.get("id") or rule.rule_id)
+    out["id"] = pack_rule_id(rule.advisory_id, original_id)
+    adv = advisory or Advisory(id=rule.advisory_id)
+    commit_urls = [c.url for c in adv.fix_commits]
+    meta = dict(sem_rule.get("metadata") or {})
+    meta["aftershock"] = {
+        "advisory": adv.id,
+        "aliases": list(adv.aliases),
+        "package": adv.package,
+        "ecosystem": adv.ecosystem,
+        "fix_commits": commit_urls,
+        "validation": _validation_meta(rule),
+    }
+    cwes = _as_list(meta.get("cwe"))
+    for cwe in adv.cwe_ids:
+        norm = normalize_cwe(cwe)
+        if norm not in cwes:
+            cwes.append(norm)
+    meta["cwe"] = cwes
+    refs = _as_list(meta.get("references"))
+    for ref in [osv_link(adv.id), *commit_urls]:
+        if ref not in refs:
+            refs.append(ref)
+    meta["references"] = refs
+    meta.setdefault("confidence", "MEDIUM")
+    meta.setdefault("category", "security")
+    out["metadata"] = meta
+    return out
+
+
+def _rule_sort_key(rule: Rule) -> tuple[str, str, int]:
+    # Newest rule first within the same id, so a re-generated rule replaces the older one.
+    return (rule.advisory_id, rule.rule_id, -(rule.id or 0))
+
+
+def build_rule_pack(rules: list[Rule], advisories: dict[str, Advisory]) -> str:
+    """Combine all validated rules into one Semgrep config YAML string."""
+    pack: list[dict] = []
+    seen: set[str] = set()
+    for rule in sorted((r for r in rules if r.status == "validated"), key=_rule_sort_key):
+        config = yaml.safe_load(rule.yaml) or {}
+        for sem_rule in config.get("rules") or []:
+            enriched = _enrich(sem_rule, rule, advisories.get(rule.advisory_id))
+            if enriched["id"] in seen:
+                continue  # duplicate rule for the same advisory
+            seen.add(enriched["id"])
+            pack.append(enriched)
+    return yaml.safe_dump({"rules": pack}, sort_keys=False, allow_unicode=True)
+
+
+def write_rule_pack(rules: list[Rule], advisories: dict[str, Advisory], out_path: Path) -> int:
+    """Write the rule pack to `out_path` and return the number of rules in it."""
+    text = build_rule_pack(rules, advisories)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding="utf-8")
+    return len(yaml.safe_load(text)["rules"])
+
+
+def _fingerprint(rule_id: str, path: str, snippet: str) -> str:
+    return hashlib.sha256(f"{rule_id}\n{path}\n{snippet}".encode("utf-8")).hexdigest()
+
+
+def _descriptor(rule_id: str, rule: Rule, adv: Advisory) -> dict:
+    """SARIF reportingDescriptor for one rule."""
+    cwes = [normalize_cwe(c) for c in adv.cwe_ids]
+    return {
+        "id": rule_id,
+        "name": rule.rule_id,
+        "shortDescription": {"text": adv.summary or adv.id},
+        "fullDescription": {"text": rule.explanation or adv.summary or adv.id},
+        "helpUri": osv_link(adv.id),
+        "defaultConfiguration": {"level": severity_level(adv.severity)},
+        "properties": {"tags": ["security", *cwes]},
+    }
+
+
+def findings_to_sarif(
+    findings: list[Finding], rules: dict[int, Rule], advisories: dict[str, Advisory]
+) -> dict:
+    """Convert non-dismissed findings to a SARIF 2.1.0 log with one run."""
+    descriptors: list[dict] = []
+    index_of: dict[str, int] = {}
+    results: list[dict] = []
+    for f in findings:
+        if f.status == "dismissed":
+            continue
+        rule = rules.get(f.rule_db_id)
+        if rule is None:
+            continue
+        adv = advisories.get(f.advisory_id) or Advisory(id=f.advisory_id)
+        rule_id = pack_rule_id(adv.id, rule.rule_id)
+        if rule_id not in index_of:
+            index_of[rule_id] = len(descriptors)
+            descriptors.append(_descriptor(rule_id, rule, adv))
+        uri = f.path.replace("\\", "/").lstrip("/")
+        results.append(
+            {
+                "ruleId": rule_id,
+                "ruleIndex": index_of[rule_id],
+                "level": severity_level(adv.severity),
+                "message": {
+                    "text": f"Variant of {adv.id} ({adv.package or 'unknown package'}): {adv.summary}"
+                },
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": uri},
+                            "region": {
+                                "startLine": max(f.start_line, 1),
+                                "endLine": max(f.end_line, f.start_line, 1),
+                                "snippet": {"text": f.snippet},
+                            },
+                        }
+                    }
+                ],
+                "partialFingerprints": {"aftershock/v1": _fingerprint(rule_id, uri, f.snippet)},
+            }
+        )
+    return {
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Aftershock",
+                        "informationUri": INFORMATION_URI,
+                        "version": __version__,
+                        "rules": descriptors,
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+
+
+def write_sarif(sarif: dict, out_path: Path) -> None:
+    """Write a SARIF log as pretty-printed JSON."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(sarif, indent=2), encoding="utf-8")

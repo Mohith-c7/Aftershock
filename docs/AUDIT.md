@@ -1,0 +1,85 @@
+# Internal Audit — 2026-11-24
+
+Three independent reviewers (rule engine · security · ingest/scan/delivery/docs) plus a lead
+re-check. Most findings were reproduced with local proof-of-concept scripts; "R" = reproduced,
+"C" = confirmed by reading code only. Baseline: 84 offline tests pass, ruff clean apart from
+idiomatic Typer defaults.
+
+Overall: the architecture holds up and the headline flow (flask-cors 3.0.8 flagged, 3.0.9 clean)
+reproduces from scratch. The problems cluster in four places: **trusting LLM-written rules too
+much**, **validation that is too lenient or blames the LLM for target problems**, **CI/triage
+ergonomics**, and **missed fix-commit URL shapes**.
+
+---
+
+## P0 — fix before anyone else runs it
+
+| # | Area | Finding | Evidence | Fix |
+|---|---|---|---|---|
+| 1 | Security | LLM rule can use `mode: join`; its `refs[].rule` is a Semgrep config string, so Semgrep **fetches any URL / reads local paths on every run**. Remote content can change after validation → defeats "only validated rules run". Lands in exported packs → CI fetches it too. | R — local server logged `GET /beacon.yaml?leak=…` from `run_semgrep_detailed` | Allowlist schema after `_normalise_rule`: `mode` ∈ {absent, search, taint}; reject `join`, `extract`, `r2c-internal-*`; re-check in `combine_rules` / `build_rule_pack` |
+| 2 | Security + quality | Rule `languages` never checked. `languages: [regex]`/`[generic]` rules validate, then scan `.env`/config files at scan time (secrets copied into DB/SARIF) and are noisy. | R | Require `languages == [target language]`; reject regex-only rules |
+| 3 | Security (DoS) | `JS_ARROW_PARAMS` (`validate.py:126`) backtracks catastrophically, roughly cubic: 800 chars ≈ 0.2–0.5 s, ~16 KB ≈ hours. A crafted pre-fix `.js` hangs `hunt`/`watch` forever. | R (lead re-ran) | Non-overlapping type-annotation group; cap mutated file size (e.g. 200 KB) |
+| 4 | Security (CI) | `action.yml:65,99` run `python -m pip` / `python -c 'import json'` in the checked-out workspace → a PR adding `json.py` or `pip/` runs code with `GITHUB_TOKEN`. Serious under `pull_request_target`. | R | `python -I …` (or `cd "$RUNNER_TEMP"`); pin semgrep version; pin actions by SHA |
+| 5 | Correctness | Watcher **permanently skips** advisories on environment errors: missing API key raises `TypeError` (not `LLMError`), and `hunt` swallows `httpx.HTTPError`; both hit `except Exception → skip`, cursor advances. | R (missing key); C (network) | Wrap all SDK failures as `LLMError`; propagate network errors as retryable |
+| 6 | Correctness | `scan --sarif` writes freshly built findings (status "new") → **dismissed findings come back** in CI output. Triage never suppresses anything there. | R | Look up stored status by unique key; drop dismissed |
+| 7 | Correctness | **Duplicate findings per rule version**: running `add-rule`/`hunt` twice → two validated rules → every hit reported twice. | R | Scan only newest validated rule per (advisory, rule_id); mark older ones `superseded` |
+
+## P1 — validation quality (the product's core promise)
+
+| # | Finding | Evidence | Fix |
+|---|---|---|---|
+| 8 | **No check that the pre-fix match is in the code the fix changed.** `$M.load(...)` validated for a `yaml.load→safe_load` fix (would flag every `json.load`). | R | Require ≥1 pre-fix match overlapping removed/changed diff lines; mutant match at same location |
+| 9 | JS renamer masks whole template literals (incl. `${…}`), regex literals and JSX text → declaration renamed, uses not → **correct taint rules rejected** (classic `exec(\`ls ${path}\`)`). | R | Proper tokenizer, or treat mutant check as neutral when an old name survives |
+| 10 | Any target-side Semgrep error (file doesn't parse, mutant broke, timeout) is reported to the LLM as "your rule is invalid" → burns all repair rounds. | C + existing tests | Pre-check targets with a trivial rule; drop/neutralise unparseable files; never blame the rule |
+| 11 | Mutant check only requires `>0` matches; silently passes when nothing was renamed. | C | Require `matches_mutant >= matches_before`; flag "no-op mutation" |
+| 12 | Invalid JSON / `max_tokens` / refusal abort the whole advisory; `model_context_window_exceeded`, `pause_turn` unhandled. | C | Stream + higher `max_tokens`; treat JSON/schema failure as a failed round with feedback |
+| 13 | Repair feedback is thin: no pre-fix match hints, mutant code never shown. | C | Include diff line ranges, pre-fix match lines, mutated region |
+| 14 | `languages: [pyhton]` → feedback is just "exited 8". | R | Validate languages ourselves |
+| 15 | Fix commits that add/delete files are skipped entirely. | C | Use deleted file as pre-only positive, added file as post-only negative |
+
+## P2 — ingest, scan, CLI
+
+| # | Finding | Evidence | Fix |
+|---|---|---|---|
+| 16 | Fix-commit regex misses `/pull/N/commits/<sha>` (very common in GHSA), `/commits/`, compare URLs, GitLab/Bitbucket; host unanchored (`notgithub.com` accepted). | R | Extend + anchor regex; log ignored refs |
+| 17 | `get_advisory` uses `data LIKE '%"id"%'` → wildcards; can return the **wrong advisory** even when exact id exists. | R | Exact `id = ?` first; aliases table for fallback |
+| 18 | `scan` exit code is 0 with findings and 0 when every target failed. | R | Exit 1 on target failure; `--fail-on-findings` |
+| 19 | `scan .` with default home scans Aftershock's own cache (vulnerable pre-fix files). | R | Always `--exclude` data dir; default home to per-user dir |
+| 20 | `owner/repo@<sha>` fails (clone `--branch` rejects SHAs); git stderr hidden. | R | init + fetch sha + checkout; surface stderr |
+| 21 | Only first 1–2 fix commits tried; `add-rule` has no `--commit`. | C | Try all; add `--commit` |
+| 22 | SARIF: single-file target gives `uri: "."`; multi-target export collides paths. | R / C | Use filename; one run per target or `uriBaseId` |
+| 23 | Watch cursor compares timestamps as strings with varying fractional precision → can skip same-second entries. | C | Parse to datetime |
+| 24 | Mistyped local path becomes a GitHub clone attempt. | R | Path-looking targets must exist |
+| 25 | CLI tracebacks: `triage 1 bogus`, missing file, `watch --ecosystem pypi`, `show-rule 99` silent, `bench` aborts on non-LLM errors. | R | `typer.Choice`, `exists=True`, command-level catches |
+| 26 | Patch parser drops git-quoted (non-ASCII) paths; multi-package advisories keep only `affected[0]`; prefix SHA dedupe can merge distinct commits. | R / C | Unquote paths; keep all affected; exact-length dedupe |
+
+## P3 — hardening & housekeeping
+
+- Dashboard: no CSRF and no Host check (DNS rebinding can read private snippets) — R. Add `TrustedHostMiddleware` + Origin check.
+- YAML anchor "billion laughs" in rules → 10^5 nodes adds ~20 s per scan — R. Reject aliases, cap YAML size.
+- No byte caps on downloads, no file-count cap per commit, no timeout / `GIT_TERMINAL_PROMPT=0` on git.
+- Semgrep subprocess inherits `ANTHROPIC_API_KEY`/`GITHUB_TOKEN`; pass a minimal env.
+- Token accounting ignores `usage.iterations` (fallback), cache tokens, serving model → cost metric wrong.
+- No prompt caching while ~160 KB of context is resent every round.
+- `SemgrepError` "not found" string matching → use a dedicated exception.
+- Rule ids don't distinguish fix commits; `rules[1:]` silently dropped.
+- No DB schema version/migrations; finding identity tied to line number and absolute path (use the existing snippet fingerprint).
+- Dead `osv.iter_dump` (no zip-bomb checks) — delete.
+- Docs: PLAN lists a non-existent `validate` command; README doesn't warn about `AFTERSHOCK_HOME` = cwd; CI only on Ubuntu/3.12 though developed on Windows.
+
+## Product gaps (not bugs — roadmap)
+
+1. Baseline / diff-aware mode for PRs (report only new findings).
+2. Rule lifecycle: supersede, retire, version.
+3. Target discovery at scale: dependents of the affected package, top-N PyPI/npm, org-wide.
+4. Watcher: new-vs-modified records, per-poll token budget, notifications (issue/Slack/exit code).
+5. Non-GitHub fixes (GitLab, Bitbucket).
+6. Missing tests: `scan.py`, CLI exit codes, NVD fallback, watcher non-LLM failures, SARIF schema validation, the Action itself.
+
+## Checked and clean
+
+Path traversal in cache/rule/clone paths; subprocess argument injection (list args, `--`, leading-dash ref);
+hosts fixed in every fetch, token only to api.github.com and stripped on cross-origin redirect; `yaml.safe_load`
+everywhere; other SQL parameterised; Jinja autoescape, no `|safe`; open-redirect guard; Action inputs via env;
+autofix never enabled; Python renamer sound on f-strings, kwargs, attributes, comprehensions, walrus, match;
+`paths: exclude` cannot game the post-fix check; Anthropic SDK call shape matches installed SDK 2.12.0.

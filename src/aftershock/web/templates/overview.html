@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<div class="cards">
+  <div class="card"><div class="muted">Advisories</div><div class="num"><a href="/advisories">{{ n_advisories }}</a></div></div>
+  <div class="card"><div class="muted">Rules ({{ n_rules }})</div>
+    {% for s, n in rule_counts.items() %}<div><a href="/rules?status={{ s }}">{{ badge(s) }}</a> {{ n }}</div>{% endfor %}
+  </div>
+  <div class="card"><div class="muted">Findings ({{ n_findings }})</div>
+    {% for s, n in finding_counts.items() %}<div><a href="/findings?status={{ s }}">{{ badge(s) }}</a> {{ n }}</div>{% endfor %}
+  </div>
+</div>
+
+<h2>Recent findings</h2>
+{% if recent %}
+<table>
+  <tr><th>#</th><th>Advisory</th><th>Target</th><th>Location</th><th>Status</th></tr>
+  {% for f in recent %}
+  <tr>
+    <td>{{ f.id }}</td>
+    <td><a href="{{ osv_link(f.advisory_id) }}">{{ f.advisory_id }}</a></td>
+    <td>{{ f.target }}</td>
+    <td><code>{{ f.path }}:{{ f.start_line }}</code></td>
+    <td>{{ badge(f.status) }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p><a href="/findings">All findings &rarr;</a></p>
+{% else %}
+<p class="muted">No findings yet. Run <code>aftershock scan</code>.</p>
+{% endif %}
+{% endblock %}

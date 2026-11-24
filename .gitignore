@@ -1,0 +1,7 @@
+.aftershock/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+*.sarif
+aftershock-rules.yaml

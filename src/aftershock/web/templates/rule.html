@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge %}
+{% block title %}Rule {{ rule.rule_id }}{% endblock %}
+{% block content %}
+<p><a href="/rules">&larr; Rules</a></p>
+<h1>{{ rule.rule_id }} {{ badge(rule.status) }}</h1>
+<dl>
+  <dt>Advisory</dt><dd><a href="{{ osv_link(rule.advisory_id) }}">{{ rule.advisory_id }}</a>
+    {% if advisory %}&middot; {{ advisory.package }} ({{ advisory.ecosystem }}){% if advisory.cwe_ids %} &middot; {{ advisory.cwe_ids|join(", ") }}{% endif %}{% endif %}</dd>
+  {% if advisory and advisory.summary %}<dt>Summary</dt><dd>{{ advisory.summary }}</dd>{% endif %}
+  <dt>Fix commits</dt><dd>
+    {% if advisory and advisory.fix_commits %}
+      {% for c in advisory.fix_commits %}<div><a href="{{ c.url }}">{{ c.url }}</a></div>{% endfor %}
+    {% else %}<span class="muted">unknown</span>{% endif %}</dd>
+  <dt>Language</dt><dd>{{ rule.language }}</dd>
+  <dt>LLM rounds</dt><dd>{{ rule.rounds }}</dd>
+</dl>
+
+<h2>Validation</h2>
+{% set v = rule.validation %}
+{% if v %}
+<table style="width:auto">
+  <tr><th>Check</th><th>Matches</th><th>Expected</th><th>Result</th></tr>
+  <tr><td>Syntax</td><td>&ndash;</td><td>valid</td><td>{{ badge("pass" if v.syntax_ok else "fail") }}</td></tr>
+  <tr><td>Pre-fix (vulnerable)</td><td>{{ v.matches_before }}</td><td>&gt; 0</td><td>{{ badge("pass" if v.matches_before > 0 else "fail") }}</td></tr>
+  <tr><td>Post-fix (fixed)</td><td>{{ v.matches_after }}</td><td>0</td><td>{{ badge("pass" if v.matches_after == 0 else "fail") }}</td></tr>
+  <tr><td>Mutant (renamed identifiers)</td><td>{{ v.matches_mutant }}</td><td>&gt; 0</td><td>{{ badge("pass" if v.matches_mutant > 0 else "fail") }}</td></tr>
+  <tr><th>Overall</th><td colspan="2">{{ v.explain() }}</td><td>{{ badge("pass" if v.passed else "fail") }}</td></tr>
+</table>
+{% if v.error %}<pre>{{ v.error }}</pre>{% endif %}
+{% else %}
+<p class="muted">Not validated yet.</p>
+{% endif %}
+
+<h2>Explanation</h2>
+{% if rule.explanation %}<p style="white-space:pre-wrap">{{ rule.explanation }}</p>{% else %}<p class="muted">None.</p>{% endif %}
+
+<h2>Rule YAML</h2>
+<pre>{{ rule.yaml }}</pre>
+{% endblock %}

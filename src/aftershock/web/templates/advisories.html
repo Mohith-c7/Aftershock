@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge %}
+{% block title %}Advisories{% endblock %}
+{% block content %}
+<h1>Advisories <span class="muted">({{ advisories|length }})</span></h1>
+{% if advisories %}
+<table>
+  <tr><th>ID</th><th>Package</th><th>Ecosystem</th><th>CWE</th><th>Fix commits</th><th>Rules</th></tr>
+  {% for a in advisories %}
+  <tr>
+    <td><a href="{{ osv_link(a.id) }}">{{ a.id }}</a>
+      {% if a.aliases %}<div class="muted">{{ a.aliases|join(", ") }}</div>{% endif %}
+      {% if a.summary %}<div>{{ a.summary }}</div>{% endif %}</td>
+    <td>{{ a.package }}</td>
+    <td>{{ a.ecosystem }}</td>
+    <td>{{ a.cwe_ids|join(", ") }}</td>
+    <td>{{ a.fix_commits|length }}
+      {% for c in a.fix_commits %}<div><a href="{{ c.url }}"><code>{{ c.repo_slug }}@{{ c.sha[:10] }}</code></a></div>{% endfor %}</td>
+    <td>
+      {% set summary = rule_summary.get(a.id) %}
+      {% if summary %}
+        {% for s in statuses if summary[s] %}<div>{{ badge(s) }} {{ summary[s] }}</div>{% endfor %}
+        <a href="/rules?advisory={{ a.id|urlencode }}">view rules</a>
+      {% else %}<span class="muted">none</span>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="muted">No advisories yet. Run <code>aftershock ingest &lt;ID&gt;</code>.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,4 @@
+# Seed advisories for `aftershock bench` (PyPI + npm, injection-style bugs with GitHub fix commits)
+GHSA-xc3p-ff3m-f46v   # flask-cors: path traversal / unnormalized path (CWE-22)
+GHSA-35jh-r3h4-6jhm   # lodash: command injection via template (CWE-94)
+GHSA-qrw5-5h28-6cmg   # django: ReDoS in Accept-Language (CWE-1333)

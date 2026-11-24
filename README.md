@@ -1,0 +1,140 @@
+# Aftershock
+
+**One security fix in → the same bug found everywhere else.**
+
+When a vulnerability gets fixed, the same mistake usually survives somewhere else: in another file,
+a fork, or a library that copied the code. Aftershock reads a public advisory, studies the commit
+that fixed it, writes a [Semgrep](https://semgrep.dev) rule for the vulnerable pattern, **proves the
+rule is right**, and then hunts for *variants* in any code you point it at.
+
+```
+advisory (OSV / GitHub / NVD)
+   → fix commit (before & after code)
+   → Claude drafts a Semgrep rule
+   → Semgrep validates it:  ✔ matches the vulnerable code
+                            ✔ does NOT match the fixed code
+                            ✔ still matches after local names are renamed (not overfitted)
+     └─ if any check fails, the exact failure is fed back and the rule is repaired
+   → scan your repos / other projects → triage → SARIF, rule pack, GitHub Action
+```
+
+## Why it's different
+Existing work (e.g. Autogrep, QLCoder) proves patch → rule generation is possible, but stops at a
+batch of rules. Aftershock closes the loop: a **feedback-repair loop** instead of blind retries,
+**taint-mode** rules that generalise, an **overfitting check** on renamed code, plus a live
+**advisory watcher**, **variant scanning**, a **triage dashboard**, **SARIF** and a **GitHub Action**.
+Details and design decisions: [docs/PLAN.md](docs/PLAN.md).
+
+## Install
+```bash
+pip install -e ".[web]"          # Aftershock
+pip install semgrep              # Semgrep CLI (ideally in its own venv / pipx)
+export ANTHROPIC_API_KEY=...     # only needed for automatic rule generation
+```
+If Semgrep isn't on your `PATH`, point to it with `AFTERSHOCK_SEMGREP=/path/to/semgrep`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AFTERSHOCK_HOME` | `./.aftershock` | Database, cache, generated rules |
+| `AFTERSHOCK_MODEL` | `claude-opus-5-5` | Claude model used to draft rules |
+| `AFTERSHOCK_MAX_REPAIRS` | `3` | Repair rounds after the first draft |
+| `GITHUB_TOKEN` | – | Optional; only used as a fallback for GitHub API calls |
+| `NVD_API_KEY` | – | Optional; higher NVD rate limit |
+
+## Quick start
+```bash
+# 1. Look at an advisory and its fix commits
+aftershock ingest GHSA-xc3p-ff3m-f46v
+
+# 2. Generate + validate a rule automatically (needs ANTHROPIC_API_KEY)
+aftershock hunt GHSA-xc3p-ff3m-f46v
+
+#    ...or validate a rule you wrote yourself (no LLM needed)
+aftershock add-rule examples/rules/flask-cors-unnormalized-path.yaml --advisory GHSA-xc3p-ff3m-f46v
+
+# 3. Hunt for variants: local folders, owner/repo, or owner/repo@tag
+aftershock scan ./my-service corydolphin/flask-cors@3.0.8 --sarif findings.sarif
+
+# 4. Triage
+aftershock findings
+aftershock triage 1 confirmed
+aftershock serve                       # dashboard at http://127.0.0.1:8000
+
+# 5. Share
+aftershock export --out aftershock-rules.yaml   # plain Semgrep config, works anywhere
+```
+
+Real result from the example above: the rule validates against the real fix (pre-fix 1 match,
+post-fix 0, renamed 1); scanning flask-cors **3.0.8** reports `flask_cors/extension.py:178`
+(the original bug) and **3.0.9** (fixed) reports nothing.
+
+## Use it in your applications
+
+**1. In CI on every pull request** — the GitHub Action runs a rule pack and shows findings in
+GitHub code scanning:
+```yaml
+# .github/workflows/aftershock.yml
+on: [pull_request]
+permissions: { contents: read, security-events: write }
+jobs:
+  variants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Mohith-c7/Aftershock@main
+        with:
+          rules: aftershock-rules.yaml     # or an https:// URL to a published pack
+```
+
+**2. With the Semgrep you already run** — `aftershock export` produces a normal Semgrep config:
+`semgrep scan --config aftershock-rules.yaml .`
+
+**3. As an advisory watcher** — follow new PyPI/npm advisories and scan your own repos as soon
+as a rule validates (run it from cron or a scheduled CI job):
+```bash
+echo "acme/payments-api" >> targets.txt
+aftershock watch --targets targets.txt              # once
+aftershock watch --targets targets.txt --interval 3600
+```
+The first run only records the current position; later runs process new advisories.
+
+## Measure it
+```bash
+aftershock bench examples/seeds.txt
+# per advisory: validated in N round(s) / no valid rule
+# yield: 2/3 (67%)   needed repair: 1   tokens: ...
+```
+
+## Commands
+`ingest` · `hunt` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
+— see `aftershock <command> --help`.
+
+## Project layout
+```
+src/aftershock/
+  sources/osv.py, sources/nvd.py   advisories + fix commits (merged across aliases)
+  github.py                        fix commit → before/after files (no API quota needed)
+  llm.py                           Claude wrapper (structured JSON, refusal handling)
+  generate.py                      draft → validate → repair loop
+  semgrep.py, validate.py          Semgrep runner; pre/post/renamed validation
+  scan.py                          variant scanning of dirs and GitHub repos
+  export.py                        rule pack + SARIF 2.1.0
+  watch.py, pipeline.py, cli.py    watcher, orchestration, CLI
+  web/                             triage dashboard (FastAPI + Jinja, no JS)
+action.yml                         GitHub Action
+```
+
+## Tests
+```bash
+pip install -e ".[web,dev]"
+pytest -q -m "not network"     # offline (Semgrep required for the rule tests)
+pytest -q                      # + live OSV / NVD / GitHub checks
+```
+
+## Responsible use
+Findings in other people's code are **reported privately** (GitHub private vulnerability
+reporting or the project's security contact) and never published before a fix is available.
+Aftershock never files public issues on third-party repositories.
+
+## License
+Apache-2.0

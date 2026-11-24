@@ -1,0 +1,218 @@
+"""Tests for the triage dashboard."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytest.importorskip("fastapi")
+pytest.importorskip("jinja2")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from aftershock.db import Store  # noqa: E402
+from aftershock.models import Advisory, Finding, FixCommit, Rule, ValidationResult  # noqa: E402
+from aftershock.web.app import create_app  # noqa: E402
+
+ADV_ID = "GHSA-xc3p-ff3m-f46v"
+SHA = "67c4b2cc98ae87cf1fa7df4f97fd81b40c79b895"
+RULE_YAML = """\
+rules:
+  - id: flask-cors-path-traversal
+    languages: [python]
+    severity: ERROR
+    message: unsanitized path
+    pattern: os.path.join($A, $B)
+"""
+SNIPPET = 'if x < 1 && y > 2: render("<script>alert(1)</script>")'
+
+
+@pytest.fixture()
+def db(tmp_path: Path) -> dict:
+    path = tmp_path / "ph.db"
+    store = Store(path)
+    store.save_advisory(
+        Advisory(
+            id=ADV_ID,
+            aliases=["CVE-2020-25032", "PYSEC-2020-43"],
+            summary="Directory traversal in Flask-CORS",
+            ecosystem="PyPI",
+            package="flask-cors",
+            cwe_ids=["CWE-22"],
+            severity="HIGH",
+            modified="2024-01-01T00:00:00Z",
+            fix_commits=[FixCommit(owner="corydolphin", repo="flask-cors", sha=SHA)],
+        )
+    )
+    rule_id = store.save_rule(
+        Rule(
+            advisory_id=ADV_ID,
+            rule_id="flask-cors-path-traversal",
+            language="python",
+            yaml=RULE_YAML,
+            status="validated",
+            rounds=2,
+            explanation="Request path is joined without normalisation.",
+            validation=ValidationResult(syntax_ok=True, matches_before=2, matches_after=0, matches_mutant=1),
+        )
+    )
+    finding_id = store.save_finding(
+        Finding(
+            rule_db_id=rule_id,
+            advisory_id=ADV_ID,
+            target="acme/webapp",
+            path="app/views.py",
+            start_line=42,
+            end_line=43,
+            snippet=SNIPPET,
+        )
+    )
+    store.close()
+    return {"path": path, "rule_id": rule_id, "finding_id": finding_id}
+
+
+@pytest.fixture()
+def client(db: dict) -> TestClient:
+    return TestClient(create_app(db["path"]))
+
+
+def test_overview(client: TestClient):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Overview" in r.text
+    assert ADV_ID in r.text
+    assert "app/views.py:42" in r.text
+
+
+def test_advisories(client: TestClient):
+    r = client.get("/advisories")
+    assert r.status_code == 200
+    assert ADV_ID in r.text
+    assert "flask-cors" in r.text
+    assert "CWE-22" in r.text
+    assert f"https://github.com/corydolphin/flask-cors/commit/{SHA}" in r.text
+    assert "validated" in r.text
+
+
+def test_rules_list_and_filter(client: TestClient, db: dict):
+    r = client.get("/rules")
+    assert r.status_code == 200
+    assert f'href="/rules/{db["rule_id"]}"' in r.text
+    r = client.get("/rules?status=validated")
+    assert "flask-cors-path-traversal" in r.text
+    r = client.get("/rules?status=rejected")
+    assert r.status_code == 200
+    assert f'href="/rules/{db["rule_id"]}"' not in r.text
+    r = client.get(f"/rules?advisory={ADV_ID}")
+    assert f'href="/rules/{db["rule_id"]}"' in r.text
+
+
+def test_rule_detail(client: TestClient, db: dict):
+    r = client.get(f"/rules/{db['rule_id']}")
+    assert r.status_code == 200
+    assert "os.path.join($A, $B)" in r.text
+    assert "Request path is joined without normalisation." in r.text
+    assert f"https://osv.dev/vulnerability/{ADV_ID}" in r.text
+    assert f"https://github.com/corydolphin/flask-cors/commit/{SHA}" in r.text
+    assert 'class="badge b-pass"' in r.text
+    assert 'class="badge b-fail"' not in r.text
+
+
+def test_rule_not_found(client: TestClient):
+    assert client.get("/rules/9999").status_code == 404
+    assert client.get("/rules/not-a-number").status_code == 422
+
+
+def test_findings_escaped(client: TestClient):
+    r = client.get("/findings")
+    assert r.status_code == 200
+    assert "acme/webapp" in r.text
+    assert "app/views.py:42-43" in r.text
+    assert "<script>alert(1)</script>" not in r.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in r.text
+    assert "x &lt; 1 &amp;&amp; y &gt; 2" in r.text
+
+
+def test_set_finding_status(client: TestClient, db: dict):
+    fid = db["finding_id"]
+    r = client.post(
+        f"/findings/{fid}/status",
+        data={"status": "confirmed", "next": "/findings?status=new"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/findings?status=new"
+    assert "acme/webapp" not in client.get("/findings?status=new").text
+    assert "acme/webapp" in client.get("/findings?status=confirmed").text
+
+    # off-site redirect targets are refused
+    r = client.post(
+        f"/findings/{fid}/status",
+        data={"status": "dismissed", "next": "//evil.example/"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/findings"
+    store = Store(db["path"])
+    try:
+        assert store.list_findings()[0].status == "dismissed"
+    finally:
+        store.close()
+
+
+def test_set_finding_status_referer_fallback(client: TestClient, db: dict):
+    r = client.post(
+        f"/findings/{db['finding_id']}/status",
+        data={"status": "confirmed"},
+        headers={"referer": "http://testserver/findings?status=confirmed"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/findings?status=confirmed"
+
+
+def test_findings_page_has_triage_forms(client: TestClient, db: dict):
+    text = client.get("/findings").text
+    assert f'action="/findings/{db["finding_id"]}/status"' in text
+    assert 'method="post"' in text
+    assert 'value="confirmed"' in text and 'value="dismissed"' in text
+
+
+def test_set_finding_status_errors(client: TestClient, db: dict):
+    fid = db["finding_id"]
+    assert client.post(f"/findings/{fid}/status", data={"status": "bogus"}).status_code == 400
+    assert client.post("/findings/9999/status", data={"status": "confirmed"}).status_code == 404
+    assert client.get(f"/findings/{fid}/status").status_code == 405
+
+
+def test_export_rules(client: TestClient):
+    r = client.get("/export/rules.yaml")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/yaml")
+    assert "attachment" in r.headers["content-disposition"]
+    pack = yaml.safe_load(r.text)
+    assert [x["id"] for x in pack["rules"]] == [f"aftershock.{ADV_ID.lower()}.flask-cors-path-traversal"]
+
+
+def test_export_sarif(client: TestClient, db: dict):
+    r = client.get("/export/findings.sarif")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/json")
+    sarif = json.loads(r.text)
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"][0]["results"]) == 1
+
+    client.post(f"/findings/{db['finding_id']}/status", data={"status": "dismissed"})
+    sarif = json.loads(client.get("/export/findings.sarif").text)
+    assert sarif["runs"][0]["results"] == []
+
+
+def test_empty_db(tmp_path: Path):
+    c = TestClient(create_app(tmp_path / "empty.db"))
+    for url in ("/", "/advisories", "/rules", "/findings"):
+        assert c.get(url).status_code == 200
+    assert yaml.safe_load(c.get("/export/rules.yaml").text) == {"rules": []}
+    assert json.loads(c.get("/export/findings.sarif").text)["runs"][0]["results"] == []

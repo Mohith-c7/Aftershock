@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Aftershock{% endblock %} · Aftershock</title>
+<style>
+  :root { --fg:#1f2328; --muted:#656d76; --border:#d0d7de; --bg:#ffffff; --alt:#f6f8fa; --link:#0969da; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+  header { background:#24292f; color:#fff; padding:10px 24px; display:flex; gap:24px; align-items:center; flex-wrap:wrap; }
+  header .brand { font-weight:700; font-size:16px; color:#fff; text-decoration:none; }
+  header nav a { color:#d0d7de; text-decoration:none; margin-right:16px; }
+  header nav a.active, header nav a:hover { color:#fff; text-decoration:underline; }
+  main { padding:20px 24px; max-width:1200px; }
+  h1 { font-size:22px; margin:0 0 16px; }
+  h2 { font-size:17px; margin:24px 0 8px; }
+  a { color:var(--link); }
+  table { border-collapse:collapse; width:100%; margin:8px 0 16px; }
+  th, td { text-align:left; vertical-align:top; padding:6px 10px; border-bottom:1px solid var(--border); }
+  th { background:var(--alt); font-weight:600; }
+  pre { background:var(--alt); border:1px solid var(--border); border-radius:6px; padding:10px; overflow:auto; margin:0; font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre; }
+  td pre { max-width:560px; max-height:220px; }
+  code { font:12px ui-monospace,SFMono-Regular,Consolas,monospace; }
+  .muted { color:var(--muted); }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; border:1px solid transparent; white-space:nowrap; }
+  .b-new { background:#ddf4ff; color:#0550ae; border-color:#b6e3ff; }
+  .b-confirmed, .b-rejected, .b-fail { background:#ffebe9; color:#a40e26; border-color:#ffcecb; }
+  .b-dismissed, .b-draft { background:#eaeef2; color:#57606a; border-color:#d0d7de; }
+  .b-validated, .b-pass { background:#dafbe1; color:#116329; border-color:#aceebb; }
+  .cards { display:flex; gap:12px; flex-wrap:wrap; }
+  .card { border:1px solid var(--border); border-radius:8px; padding:12px 16px; min-width:180px; }
+  .card .num { font-size:26px; font-weight:700; }
+  .filters a { margin-right:10px; }
+  .filters a.active { font-weight:700; color:var(--fg); text-decoration:none; }
+  form.inline { display:inline; margin:0; }
+  button { font:inherit; font-size:12px; padding:2px 8px; border:1px solid var(--border); border-radius:6px; background:var(--alt); cursor:pointer; margin:0 2px 2px 0; }
+  button:hover { background:#eef1f4; }
+  dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; }
+  dt { font-weight:600; }
+  dd { margin:0; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">Aftershock</a>
+  <nav>
+    <a href="/" class="{{ 'active' if nav == 'overview' }}">Overview</a>
+    <a href="/advisories" class="{{ 'active' if nav == 'advisories' }}">Advisories</a>
+    <a href="/rules" class="{{ 'active' if nav == 'rules' }}">Rules</a>
+    <a href="/findings" class="{{ 'active' if nav == 'findings' }}">Findings</a>
+    <a href="/export/rules.yaml">Rule pack (YAML)</a>
+    <a href="/export/findings.sarif">SARIF</a>
+  </nav>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>
