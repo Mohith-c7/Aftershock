@@ -10,9 +10,10 @@ import yaml
 
 from aftershock import __version__
 from aftershock.models import Advisory, Finding, Rule
+from aftershock.semgrep import check_rule_policy
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
-INFORMATION_URI = "https://github.com/aftershock/aftershock"
+INFORMATION_URI = "https://github.com/Mohith-c7/Aftershock"
 OSV_URL = "https://osv.dev/vulnerability/{}"
 
 _SEVERITY_LEVELS = {
@@ -104,6 +105,10 @@ def build_rule_pack(rules: list[Rule], advisories: dict[str, Advisory]) -> str:
     for rule in sorted((r for r in rules if r.status == "validated"), key=_rule_sort_key):
         config = yaml.safe_load(rule.yaml) or {}
         for sem_rule in config.get("rules") or []:
+            try:
+                check_rule_policy(sem_rule)
+            except ValueError:
+                continue  # never ship a rule that fetches remote configs or reads non-source files
             enriched = _enrich(sem_rule, rule, advisories.get(rule.advisory_id))
             if enriched["id"] in seen:
                 continue  # duplicate rule for the same advisory

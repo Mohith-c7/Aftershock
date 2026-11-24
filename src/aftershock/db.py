@@ -107,7 +107,20 @@ class Store:
 
     # ---- findings ---------------------------------------------------------
     def save_finding(self, f: Finding) -> int | None:
-        """Insert a finding; returns its id, or None if it was already known."""
+        """Insert a finding; returns its id, or None if it was already known.
+
+        "Known" means the same advisory flagged the same spot before, under any version of its
+        rule. A known finding is not stored again; `f.status` is set to the stored status so a
+        dismissed finding stays dismissed when a rule is regenerated.
+        """
+        row = self.conn.execute(
+            "SELECT status FROM findings WHERE advisory_id = ? AND target = ? AND path = ? AND start_line = ?"
+            " ORDER BY id LIMIT 1",
+            (f.advisory_id, f.target, f.path, f.start_line),
+        ).fetchone()
+        if row:
+            f.status = row["status"]
+            return None
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO findings (rule_db_id, advisory_id, target, path, start_line, end_line, snippet)"
             " VALUES (?,?,?,?,?,?,?)",

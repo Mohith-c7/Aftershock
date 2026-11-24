@@ -58,6 +58,57 @@ def _parse_rules(rule_yaml: str) -> list[dict]:
     return data["rules"]
 
 
+ALLOWED_MODES = (None, "search", "taint")
+# Keys that make Semgrep load other configs (URLs, local files) or run unvetted features.
+FORBIDDEN_KEYS = ("join", "extract")
+LANGUAGE_ALIASES = {"py": "python", "python": "python", "js": "javascript", "javascript": "javascript",
+                    "ts": "typescript", "typescript": "typescript"}
+JS_FAMILY = {"javascript", "typescript"}
+
+
+def _forbidden_key(node: object) -> str | None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            k = str(key)
+            if k in FORBIDDEN_KEYS or k.startswith("r2c-internal"):
+                return k
+            found = _forbidden_key(value)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _forbidden_key(item)
+            if found:
+                return found
+    return None
+
+
+def check_rule_policy(rule: dict, language: str = "") -> None:
+    """Reject rules Aftershock must never run, even if Semgrep accepts them.
+
+    LLM-written rules are untrusted: `mode: join` / `extract` make Semgrep fetch other configs
+    (any URL or local path) on every run, and `generic`/`regex` rules would read non-source files
+    such as `.env`. Raises ValueError with a reason the LLM can act on.
+    """
+    mode = rule.get("mode")
+    if mode not in ALLOWED_MODES:
+        raise ValueError(f"`mode: {mode}` is not allowed; use a normal pattern rule or `mode: taint`")
+    bad = _forbidden_key(rule)
+    if bad:
+        raise ValueError(f"the `{bad}` key is not allowed in Aftershock rules")
+    langs = rule.get("languages")
+    langs = [langs] if isinstance(langs, str) else langs
+    if not isinstance(langs, list) or not langs:
+        raise ValueError("`languages` must be a non-empty list")
+    canon = [LANGUAGE_ALIASES.get(str(lang).lower()) for lang in langs]
+    if None in canon:
+        raise ValueError(f"`languages` {langs} not supported; use python, javascript or typescript")
+    if language:
+        allowed = JS_FAMILY if language in JS_FAMILY else {language}
+        if language not in canon or not set(canon) <= allowed:
+            raise ValueError(f"`languages` must be [{language}] for this advisory, got {langs}")
+
+
 def rule_ids(rule_yaml: str) -> list[str]:
     """Ids of the rules in a rule file (empty list if it does not parse)."""
     try:

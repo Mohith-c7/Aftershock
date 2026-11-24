@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -10,7 +11,9 @@ import yaml
 
 from .db import Store
 from .models import Finding, Rule
-from .semgrep import run_semgrep
+from .semgrep import check_rule_policy, run_semgrep
+
+log = logging.getLogger("aftershock")
 
 _SLUG = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 _PACK_ID = re.compile(r"(?:^|\.)ph(\d+)\.")
@@ -51,20 +54,36 @@ def combine_rules(rules: list[Rule]) -> str:
     combined = []
     for r in rules:
         for item in (yaml.safe_load(r.yaml) or {}).get("rules", []):
+            try:
+                check_rule_policy(item)
+            except ValueError as e:
+                log.warning("skipping rule #%s (%s): %s", r.id, r.rule_id, e)
+                continue
             item = dict(item)
             item["id"] = f"ph{r.id}.{item.get('id', r.rule_id)}"
             combined.append(item)
     return yaml.safe_dump({"rules": combined}, sort_keys=False)
 
 
+def latest_rules(rules: list[Rule]) -> list[Rule]:
+    """Keep only the newest version of each (advisory, rule id) - older versions are superseded."""
+    newest: dict[tuple[str, str], Rule] = {}
+    for r in rules:
+        key = (r.advisory_id, r.rule_id)
+        if key not in newest or (r.id or 0) > (newest[key].id or 0):
+            newest[key] = r
+    return sorted(newest.values(), key=lambda r: r.id or 0)
+
+
 def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = None) -> list[Finding]:
-    """Run all `rules` over `root` once. Returns findings (new ones are saved if a store is given)."""
-    rules = [r for r in rules if r.id is not None and r.yaml]
+    """Run all `rules` over `root` once. Returns findings (new ones are saved if a store is given;
+    findings already in the store keep `id=None` and carry their stored triage status)."""
+    rules = latest_rules([r for r in rules if r.id is not None and r.yaml])
     if not rules:
         return []
     by_id = {r.id: r for r in rules}
     matches = run_semgrep(combine_rules(rules), [root])
-    findings = []
+    findings, seen = [], set()
     for m in matches:
         pm = _PACK_ID.search(m.rule_id)
         if not pm or int(pm.group(1)) not in by_id:
@@ -74,6 +93,9 @@ def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = N
             rel = Path(m.path).resolve().relative_to(root.resolve()).as_posix()
         except ValueError:
             rel = Path(m.path).as_posix()
+        if (rule.advisory_id, rel, m.start_line) in seen:
+            continue
+        seen.add((rule.advisory_id, rel, m.start_line))
         f = Finding(rule_db_id=rule.id, advisory_id=rule.advisory_id, target=label, path=rel,
                     start_line=m.start_line, end_line=m.end_line, snippet=m.snippet)
         if store is not None:

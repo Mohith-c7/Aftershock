@@ -6,6 +6,7 @@ import logging
 import time
 from pathlib import Path
 
+import httpx
 import typer
 
 from .config import get_settings
@@ -69,7 +70,7 @@ def hunt(vuln_id: str, scan: list[str] = typer.Option([], "--scan", help="Also s
     llm = _llm()
     try:
         rules = do_hunt(adv, store, settings, llm)
-    except (LLMError, SemgrepError) as e:
+    except (LLMError, SemgrepError, httpx.HTTPError) as e:
         typer.secho(str(e), fg="red")
         raise typer.Exit(1)
     if not rules:
@@ -156,8 +157,11 @@ def _scan(targets: list[str], rules_: list[Rule], store: Store) -> list:
         except (ValueError, subprocess.CalledProcessError, SemgrepError) as e:
             typer.secho(f"{t}: scan failed: {e}", fg="red")
             continue
+        dismissed = [f for f in found if f.status == "dismissed"]
+        found = [f for f in found if f.status != "dismissed"]  # triage decisions stick
         all_findings += found
-        typer.echo(f"{label}: {len(found)} finding(s)")
+        hidden = f" ({len(dismissed)} dismissed, hidden)" if dismissed else ""
+        typer.echo(f"{label}: {len(found)} finding(s){hidden}")
         for f in found:
             typer.echo(f"  [{f.advisory_id}] {f.path}:{f.start_line}  {f.snippet.strip().splitlines()[0][:100] if f.snippet.strip() else ''}")
     return all_findings
@@ -241,6 +245,7 @@ def bench(seeds: Path = typer.Argument(..., help="File with one advisory id per 
     """Measure rule yield, repair gain and token cost over a list of advisories."""
     from .llm import LLMError
     from .pipeline import hunt as do_hunt, ingest as do_ingest
+    from .semgrep import SemgrepError
     from .watch import load_targets
 
     settings, store, llm = get_settings(), _store(), _llm()
@@ -254,8 +259,8 @@ def bench(seeds: Path = typer.Argument(..., help="File with one advisory id per 
         attempted += 1
         try:
             rules_ = do_hunt(adv, store, settings, llm)
-        except LLMError as e:
-            typer.secho(f"{vid:<24} LLM error: {e}", fg="red")
+        except (LLMError, SemgrepError, httpx.HTTPError) as e:
+            typer.secho(f"{vid:<24} error: {e}", fg="red")
             continue
         ok = [r for r in rules_ if r.status == "validated"]
         validated += bool(ok)

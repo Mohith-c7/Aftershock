@@ -13,12 +13,16 @@ from pathlib import Path
 from .config import Settings
 from .db import Store
 from .llm import LLM, LLMError
-from .pipeline import hunt, ingest
+from .pipeline import hunt, ingest, is_transient
 from .scan import resolve_target, scan_path
 from .semgrep import SemgrepError
 from .sources import osv
 
 log = logging.getLogger("aftershock")
+
+
+class RetryLater(Exception):
+    """A temporary problem (network, rate limit): keep the cursor and retry on the next poll."""
 
 
 @dataclass
@@ -47,7 +51,7 @@ def poll_once(store: Store, settings: Settings, llm: LLM, ecosystems: list[str],
                 for vuln_id in batch:
                     report.advisories_seen += 1
                     _process(vuln_id, store, settings, llm, targets, report)
-            except (LLMError, SemgrepError) as e:
+            except (LLMError, SemgrepError, RetryLater) as e:
                 # Environment problem (API down, rate limit, Semgrep missing): keep the cursor so
                 # this timestamp is retried on the next poll instead of being skipped forever.
                 log.warning("%s: stopping this poll, will retry %s later: %s", eco, ts, e)
@@ -84,6 +88,8 @@ def _process(vuln_id: str, store: Store, settings: Settings, llm: LLM, targets: 
     except (LLMError, SemgrepError):
         raise
     except Exception as e:  # malformed advisory / repo: skip it, keep watching
+        if is_transient(e):
+            raise RetryLater(f"network problem: {e}") from e
         log.warning("skipping %s: %s", vuln_id, e)
         return
     validated = [r for r in rules if r.status == "validated"]

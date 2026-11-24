@@ -60,6 +60,8 @@ class ClaudeLLM:
             raise LLMError(f"Could not reach the Claude API: {e}") from e
         except anthropic.APIError as e:  # rate limits, overload, 5xx after the SDK's own retries
             raise LLMError(f"Claude API error: {e}") from e
+        except TypeError as e:  # the SDK raises TypeError when no API key / auth method is set
+            raise LLMError("No Anthropic credentials found. Set ANTHROPIC_API_KEY.") from e
 
         self.input_tokens += response.usage.input_tokens
         self.output_tokens += response.usage.output_tokens

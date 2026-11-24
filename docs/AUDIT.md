@@ -14,6 +14,17 @@ ergonomics**, and **missed fix-commit URL shapes**.
 
 ## P0 — fix before anyone else runs it
 
+> **Status: all 7 fixed** (regression tests in `tests/test_hardening.py`):
+> 1–2 `semgrep.check_rule_policy` (modes search/taint only; no `join`/`extract`/`r2c-internal-*`;
+> languages must be python/javascript/typescript and match the advisory's language) applied when the
+> LLM's rule is normalised, at scan time and when exporting packs ·
+> 3 linear return-type pattern + 200 KB mutation cap · 4 `python -I`, install from `$RUNNER_TEMP`,
+> Semgrep pinned, actions pinned by SHA, `http://` rule URLs refused · 5 missing key → `LLMError`;
+> network errors (connection, 429, 5xx) keep the watcher cursor, 404s are still skipped ·
+> 6–7 findings are deduplicated per (advisory, target, path, line) across rule versions and keep
+> their triage status; only the newest version of a rule is scanned; `scan` hides dismissed findings
+> from output and SARIF.
+
 | # | Area | Finding | Evidence | Fix |
 |---|---|---|---|---|
 | 1 | Security | LLM rule can use `mode: join`; its `refs[].rule` is a Semgrep config string, so Semgrep **fetches any URL / reads local paths on every run**. Remote content can change after validation → defeats "only validated rules run". Lands in exported packs → CI fetches it too. | R — local server logged `GET /beacon.yaml?leak=…` from `run_semgrep_detailed` | Allowlist schema after `_normalise_rule`: `mode` ∈ {absent, search, taint}; reject `join`, `extract`, `r2c-internal-*`; re-check in `combine_rules` / `build_rule_pack` |

@@ -14,7 +14,7 @@ import yaml
 
 from .llm import LLM
 from .models import Advisory, CommitDiff, FileChange, Rule, ValidationResult
-from .semgrep import SemgrepError, run_semgrep, semgrep_binary
+from .semgrep import SemgrepError, check_rule_policy, run_semgrep, semgrep_binary
 from .validate import validate_rule
 
 MAX_FILES = 6  # source files per commit sent to the LLM
@@ -48,7 +48,8 @@ How to write a rule that generalises:
   pattern rules (patterns / pattern-either / pattern-not / pattern-inside / metavariable-regex).
 - Make the rule as general as the bug class allows, but it must stay quiet on the fixed code.
 - Use only valid, documented Semgrep OSS syntax. One rule in the `rules:` list. Severity ERROR or
-  WARNING. `languages` must contain the language you are given. Message: one sentence that
+  WARNING. `languages` must be exactly the language you are given. Do not use `mode: join`,
+  `extract`, or `generic`/`regex` languages - they are rejected. Message: one sentence that
   explains the risk to a developer.
 
 Return JSON only, matching the provided schema. `rule_yaml` is the full YAML document starting
@@ -159,6 +160,7 @@ def _normalise_rule(rule_yaml: str, advisory_id: str, language: str) -> tuple[st
     rule = doc["rules"][0]
     if not isinstance(rule, dict):
         raise ValueError("each entry of `rules:` must be a mapping with id, message, languages, ...")
+    check_rule_policy(rule, language)
     doc["rules"] = [rule]
     rule_id = str(rule.get("id") or advisory_id.lower())
     if language and not rule_id.endswith(f"-{language}"):

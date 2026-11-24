@@ -118,12 +118,17 @@ JS_KEEP = {
     "switch", "catch", "function", "class", "super", "yield", "let", "const", "var",
 }
 # group 3 is set when the declared value is a require() or a function (treat like a function name)
+# Optional TS return type: whitespace-separated tokens; each repetition needs whitespace then a
+# non-space token, so matching is unambiguous (a character class containing a space backtracked
+# catastrophically on long runs of spaces).
+JS_RET_TYPE = r"(?::\s*[\w$<>\[\].,|]+(?:\s+[\w$<>\[\].,|]+)*)?"
 JS_DECL = re.compile(
     rf"(?<![\w$.])(export\s+)?(?:let|const|var)\s+({JS_IDENT})\s*"
-    rf"(=\s*(?:require\s*\(|(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|{JS_IDENT}\s*=>)))?"
+    rf"(=\s*(?:require\s*\(|(?:async\s+)?(?:function\b|\([^()]*\)\s*{JS_RET_TYPE}\s*=>|{JS_IDENT}\s*=>)))?"
 )
 JS_FUNC_PARAMS = re.compile(rf"\bfunction\b\s*\*?\s*(?:{JS_IDENT})?\s*\(([^()]*)\)")
-JS_ARROW_PARAMS = re.compile(r"\(([^()]*)\)\s*(?::\s*[\w$<>\[\]., |]+)?\s*=>")
+JS_ARROW_PARAMS = re.compile(rf"\(([^()]*)\)\s*{JS_RET_TYPE}\s*=>")
+MAX_MUTATE_CHARS = 200_000  # larger files are not mutated (bounded time on hostile input)
 JS_ARROW_SINGLE = re.compile(rf"(?<![\w$.])({JS_IDENT})\s*=>")
 JS_IMPORT_LINE = re.compile(r"^\s*import\b[^\n]*", re.MULTILINE)
 
@@ -222,6 +227,8 @@ def mutate_identifiers(code: str, language: str) -> str:
     globals and self/cls are left alone. Unsupported languages and unparsable
     Python are returned unchanged.
     """
+    if len(code) > MAX_MUTATE_CHARS:
+        return code
     if language == "python":
         return _mutate_python(code)
     if language in ("javascript", "typescript", "js", "ts"):

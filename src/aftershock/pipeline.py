@@ -21,6 +21,13 @@ log = logging.getLogger("aftershock")
 MAX_COMMITS = 2  # fix commits per advisory to analyse
 
 
+def is_transient(exc: BaseException) -> bool:
+    """Network trouble worth retrying later (as opposed to bad advisory data)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
 def _client(settings: Settings) -> httpx.Client:
     return httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": settings.user_agent})
 
@@ -38,6 +45,8 @@ def ingest(vuln_id: str, store: Store, settings: Settings) -> Advisory | None:
                 try:
                     adv.fix_commits = nvd.fix_commits_for_cve(cve, client=client)
                 except httpx.HTTPError as e:
+                    if is_transient(e):
+                        raise
                     log.warning("NVD lookup failed for %s: %s", cve, e)
                 if adv.fix_commits:
                     break
@@ -53,6 +62,8 @@ def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits:
             try:
                 diff = github.fetch_commit_diff(commit, settings.cache_dir, client=client, token=settings.github_token)
             except (httpx.HTTPError, ValueError) as e:
+                if is_transient(e):
+                    raise  # GitHub down / rate limited: let the caller retry the advisory later
                 log.warning("Could not fetch %s: %s", commit.url, e)
                 continue
             files = select_files(diff)
