@@ -37,6 +37,19 @@ ergonomics**, and **missed fix-commit URL shapes**.
 
 ## P1 — validation quality (the product's core promise)
 
+> **Status: fixed** (tests in `tests/test_validation_quality.py`), with one part left open:
+> 8 at least one pre-fix match must be near the changed lines (±10 lines, or inside the same Python
+> function) — *still open: over-broad rules such as `$M.load(...)` need a negative corpus (roadmap)* ·
+> 9 JS renamer keeps `${…}` code visible, recognises regex literals, ignores unclosed quotes in JSX
+> text, rewrites shorthand `{ x }` as `{ x: ph_v1 }` / `export { ph_v1 as x }` · 10 a parse probe drops
+> unparseable files before any LLM call; target parse errors are `target_error`, never fed back as rule
+> errors; a renamed copy that no longer parses skips the rename check · 11 every near-fix match must
+> survive renaming *at the same line* · 12 streaming with 32k `max_tokens`; bad JSON / cut-off answers
+> are `LLMFormatError` and cost one repair round; context-overflow and unknown stop reasons handled ·
+> 13 feedback lists changed line ranges, where the rule matched, and the renamed code it lost ·
+> 14 unknown `languages` explained by the rule policy · 15 deleted files are pre-fix evidence, added
+> files post-fix evidence.
+
 | # | Finding | Evidence | Fix |
 |---|---|---|---|
 | 8 | **No check that the pre-fix match is in the code the fix changed.** `$M.load(...)` validated for a `yaml.load→safe_load` fix (would flag every `json.load`). | R | Require ≥1 pre-fix match overlapping removed/changed diff lines; mutant match at same location |
@@ -81,6 +94,8 @@ ergonomics**, and **missed fix-commit URL shapes**.
 ## Product gaps (not bugs — roadmap)
 
 1. Baseline / diff-aware mode for PRs (report only new findings).
+1. Negative corpus for over-broad rules: run each candidate rule on unrelated, known-safe code
+   (other files of the same repo at the fixed commit, popular packages) and reject noisy rules.
 2. Rule lifecycle: supersede, retire, version.
 3. Target discovery at scale: dependents of the affected package, top-N PyPI/npm, org-wide.
 4. Watcher: new-vs-modified records, per-poll token budget, notifications (issue/Slack/exit code).

@@ -11,15 +11,26 @@ from typing import Protocol
 
 import anthropic
 
+MAX_TOKENS = 32_000  # room for adaptive thinking plus the rule; streamed, so no request timeout
+
 
 class LLMError(Exception):
-    pass
+    """The LLM could not be used (credentials, network, refusal...). Retry the advisory later."""
+
+
+class LLMFormatError(LLMError):
+    """The LLM answered, but the answer was unusable (invalid JSON, cut off). Worth another round."""
 
 
 class LLM(Protocol):
     def chat_json(self, system: str, messages: list[dict], schema: dict) -> tuple[dict, str]:
         """Return (parsed JSON, raw text). `messages` is a normal user/assistant list."""
         ...
+
+
+def _final(stream_cm) -> object:
+    with stream_cm as stream:
+        return stream.get_final_message()
 
 
 class ClaudeLLM:
@@ -30,32 +41,27 @@ class ClaudeLLM:
         self.input_tokens = 0
         self.output_tokens = 0
 
-    def chat_json(self, system: str, messages: list[dict], schema: dict) -> tuple[dict, str]:
+    def _request(self, system: str, messages: list[dict], schema: dict):
         output_config = {"effort": self.effort, "format": {"type": "json_schema", "schema": schema}}
+        common = dict(model=self.model, max_tokens=MAX_TOKENS, system=system, messages=messages,
+                      output_config=output_config)
         try:
             # Server-side fallback: if the request is declined by a safety classifier, the API
             # re-runs it on a fallback model instead of returning an empty refusal.
-            response = self.client.beta.messages.create(
-                model=self.model,
-                max_tokens=16000,
-                system=system,
-                messages=messages,
-                output_config=output_config,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
+            return _final(self.client.beta.messages.stream(
+                **common, betas=["server-side-fallback-2026-07-01"], fallbacks="default"))
         except anthropic.BadRequestError as e:
             if "fallback" not in str(e).lower():
-                raise LLMError(f"Claude API rejected the request: {e.message}") from e
-            try:
-                response = self.client.messages.create(  # platform without server-side fallbacks
-                    model=self.model, max_tokens=16000, system=system, messages=messages,
-                    output_config=output_config,
-                )
-            except anthropic.APIError as e2:
-                raise LLMError(f"Claude API error: {e2}") from e2
+                raise
+            return _final(self.client.messages.stream(**common))  # platform without fallbacks
+
+    def chat_json(self, system: str, messages: list[dict], schema: dict) -> tuple[dict, str]:
+        try:
+            response = self._request(system, messages, schema)
         except anthropic.AuthenticationError as e:
             raise LLMError("No valid Anthropic credentials. Set ANTHROPIC_API_KEY.") from e
+        except anthropic.BadRequestError as e:
+            raise LLMError(f"Claude API rejected the request: {e.message}") from e
         except anthropic.APIConnectionError as e:
             raise LLMError(f"Could not reach the Claude API: {e}") from e
         except anthropic.APIError as e:  # rate limits, overload, 5xx after the SDK's own retries
@@ -63,14 +69,23 @@ class ClaudeLLM:
         except TypeError as e:  # the SDK raises TypeError when no API key / auth method is set
             raise LLMError("No Anthropic credentials found. Set ANTHROPIC_API_KEY.") from e
 
-        self.input_tokens += response.usage.input_tokens
-        self.output_tokens += response.usage.output_tokens
-        if response.stop_reason == "refusal":
+        usage = response.usage
+        self.input_tokens += usage.input_tokens
+        self.output_tokens += usage.output_tokens
+        stop = response.stop_reason
+        if stop == "refusal":
             raise LLMError("Claude declined this request.")
-        if response.stop_reason == "max_tokens":
-            raise LLMError("Claude's answer was cut off (max_tokens).")
+        if stop == "model_context_window_exceeded":
+            raise LLMError("The advisory and fix are too large for the model's context window.")
+        if stop == "max_tokens":
+            raise LLMFormatError("the answer was cut off (max_tokens)")
+        if stop not in ("end_turn", "stop_sequence"):
+            raise LLMError(f"Unexpected stop reason from Claude: {stop}")
         text = next((b.text for b in response.content if b.type == "text"), "")
         try:
-            return json.loads(text), text
+            data = json.loads(text)
         except json.JSONDecodeError as e:
-            raise LLMError(f"Claude returned invalid JSON: {e}") from e
+            raise LLMFormatError(f"invalid JSON ({e})") from e
+        if not isinstance(data, dict):
+            raise LLMFormatError("the JSON answer is not an object")
+        return data, text

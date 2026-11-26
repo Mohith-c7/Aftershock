@@ -94,7 +94,7 @@ def test_missing_api_key_becomes_llm_error():
     def create(**kw):
         raise TypeError('Could not resolve authentication method. Expected either api_key or auth_token')
 
-    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=create)))
     with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
         ClaudeLLM("m", client=client).chat_json("s", [{"role": "user", "content": "x"}], {})
 

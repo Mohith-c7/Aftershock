@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from .llm import LLM
+from .llm import LLM, LLMFormatError
 from .models import Advisory, CommitDiff, FileChange, Rule, ValidationResult
 from .semgrep import SemgrepError, check_rule_policy, run_semgrep, semgrep_binary
-from .validate import validate_rule
+from .validate import changed_lines, format_ranges, mutate_identifiers, parseable_files, validate_rule
 
 MAX_FILES = 6  # source files per commit sent to the LLM
 MAX_FILE_CHARS = 15_000  # per-file cap for full "before" content
@@ -83,8 +83,9 @@ class GenerationResult:
 
 
 def select_files(diff: CommitDiff, max_files: int = MAX_FILES) -> list[FileChange]:
-    """Source files (not tests) changed by the fix, largest change first."""
-    files = diff.code_files
+    """Source files (not tests) changed by the fix, largest change first. Files the fix deleted
+    are pre-fix evidence (the rule must match them); files it added are post-fix evidence."""
+    files = [f for f in diff.files if f.before is not None or f.after is not None]
     non_tests = [f for f in files if not _TEST_PATH.search(f.path.replace("\\", "/"))]
     chosen = non_tests or files
     chosen = [f for f in chosen if f.before != f.after]
@@ -106,8 +107,14 @@ def build_prompt(adv: Advisory, diff: CommitDiff, files: list[FileChange], langu
         f"\nWrite the rule for language: {language}",
     ]
     for f in files:
-        parts.append(f"\n## File {f.path}\n### Diff of the fix\n```diff\n{_clip(f.diff, MAX_DIFF_CHARS)}\n```")
-        parts.append(f"### Vulnerable version (before the fix)\n```{f.language}\n{_clip(f.before or '', MAX_FILE_CHARS)}\n```")
+        status = " (deleted by the fix)" if f.after is None else " (added by the fix)" if f.before is None else ""
+        parts.append(f"\n## File {f.path}{status}\n### Diff of the fix\n```diff\n{_clip(f.diff, MAX_DIFF_CHARS)}\n```")
+        if f.before is not None:
+            parts.append(f"### Vulnerable version (before the fix)\n```{f.language}\n"
+                         f"{_clip(f.before, MAX_FILE_CHARS)}\n```")
+        else:
+            parts.append(f"### New file (after the fix) - the rule must NOT match it\n```{f.language}\n"
+                         f"{_clip(f.after or '', MAX_FILE_CHARS)}\n```")
     return "\n".join(parts)
 
 
@@ -137,10 +144,46 @@ def _match_details(rule_yaml: str, files: list[FileChange], side: str) -> str:
         return "\n".join(lines)
 
 
+def _changed_summary(files: list[FileChange]) -> str:
+    parts = []
+    for f in files:
+        lines = changed_lines(f.before, f.after)
+        if lines:
+            parts.append(f"{f.path} lines {format_ranges(lines)}")
+    return "; ".join(parts)
+
+
+def _mutant_excerpts(result: ValidationResult, files: list[FileChange], limit: int = 2) -> str:
+    """The renamed-identifier code around matches the rule lost, so the LLM can see what broke."""
+    by_path = {f.path: f for f in files}
+    out = []
+    for loc in result.mutant_missed[:limit]:
+        path, _, line = loc.rpartition(":")
+        f = by_path.get(path)
+        if not f or f.before is None or not line.isdigit():
+            continue
+        lines = mutate_identifiers(f.before, f.language).splitlines()
+        n = int(line)
+        lo, hi = max(1, n - 5), min(len(lines), n + 5)
+        body = "\n".join(f"{i:>5} {lines[i - 1]}" for i in range(lo, hi + 1))
+        out.append(f"{path} (renamed version, lines {lo}-{hi}):\n```{f.language}\n{body}\n```")
+    return "\n".join(out)
+
+
 def repair_feedback(result: ValidationResult, rule_yaml: str, files: list[FileChange]) -> str:
     msg = [f"Semgrep validation FAILED: {result.explain()}.",
            f"(matches: pre-fix={result.matches_before}, post-fix={result.matches_after}, "
            f"renamed-identifiers={result.matches_mutant})"]
+    if result.syntax_ok and (result.matches_before == 0 or result.near_fix == 0):
+        changed = _changed_summary(files)
+        if changed:
+            msg.append(f"The fix changed: {changed}. The rule must match the vulnerable code there.")
+        if result.pre_locations:
+            msg.append("Your rule matched the pre-fix code at: " + ", ".join(result.pre_locations[:5]))
+    if result.syntax_ok and result.mutant_missed:
+        excerpts = _mutant_excerpts(result, files)
+        if excerpts:
+            msg.append("Your rule must still match here after renaming:\n" + excerpts)
     if result.syntax_ok and result.matches_after > 0:
         details = _match_details(rule_yaml, files, "after")
         if details:
@@ -177,14 +220,27 @@ def generate_rule(llm: LLM, adv: Advisory, diff: CommitDiff, files: list[FileCha
     recording a "rejected" rule, so callers can retry the advisory later.
     """
     semgrep_binary()  # fail fast if Semgrep is missing - never feed that to the LLM as a rule error
+    files, unparseable = parseable_files(files)
+    if not files:  # nothing Semgrep can analyse: don't spend LLM calls on it
+        reason = "; ".join(unparseable) or "no source files"
+        return GenerationResult(Rule(advisory_id=adv.id, rule_id=f"{adv.id.lower()}-{language}",
+                                     language=language, yaml="", status="rejected", rounds=0,
+                                     validation=ValidationResult(True, target_error=reason[:500])))
     messages: list[dict] = [{"role": "user", "content": build_prompt(adv, diff, files, language)}]
     attempts: list[ValidationResult] = []
     best: Rule | None = None
 
     for round_no in range(1, max_repairs + 2):
-        data, raw = llm.chat_json(SYSTEM_PROMPT, messages, RULE_SCHEMA)
+        try:
+            data, raw = llm.chat_json(SYSTEM_PROMPT, messages, RULE_SCHEMA)
+        except LLMFormatError as e:  # unusable answer (bad JSON, cut off): costs a round, not the advisory
+            attempts.append(ValidationResult(syntax_ok=False, error=str(e)[:500]))
+            messages[-1]["content"] += (f"\n\nYour previous answer was unusable: {e}. Answer again with "
+                                        "JSON only, matching the schema, and keep the rule concise.")
+            continue
         messages.append({"role": "assistant", "content": raw})
-        vuln = data.get("vulnerability", {})
+        vuln = data.get("vulnerability", {}) if isinstance(data, dict) else {}
+        data = data if isinstance(data, dict) else {}
         explanation = (f"{vuln.get('bug_class', '')}: source={vuln.get('source', '')}; "
                        f"sink={vuln.get('sink', '')}; fix={vuln.get('fix', '')}")
         rule_yaml, rule_id = data.get("rule_yaml", ""), f"{adv.id.lower()}-{language}"
@@ -198,6 +254,8 @@ def generate_rule(llm: LLM, adv: Advisory, diff: CommitDiff, files: list[FileCha
                 raise
             result = ValidationResult(syntax_ok=False, error=str(e)[:500])
         attempts.append(result)
+        if result.target_error:  # e.g. Semgrep timed out on the target - repairing the rule won't help
+            break
 
         rule = Rule(advisory_id=adv.id, rule_id=rule_id, language=language, yaml=rule_yaml,
                     status="validated" if result.passed else "draft", rounds=round_no,
@@ -220,7 +278,8 @@ def _score(v: ValidationResult | None) -> tuple:
     """Rank failed attempts so we keep the most useful draft."""
     if v is None or not v.syntax_ok:
         return (0,)
-    return (1, v.matches_before > 0, v.matches_after == 0, v.matches_mutant > 0)
+    return (1, v.matches_before > 0, v.matches_after == 0, v.near_fix != 0,
+            v.matches_mutant > 0 and not v.mutant_missed)
 
 
 def group_by_language(files: list[FileChange]) -> dict[str, list[FileChange]]:

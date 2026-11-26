@@ -82,30 +82,51 @@ class ValidationResult:
     matches_after: int = 0
     matches_mutant: int = 0
     error: str = ""
+    # Pre-fix matches close to the lines the fix changed (-1 = not checked). A rule that only
+    # matches unrelated code elsewhere in the file has not captured the bug.
+    near_fix: int = -1
+    # "path:line" of near-fix matches that disappear once identifiers are renamed.
+    mutant_missed: list[str] = field(default_factory=list)
+    # False when renaming changed nothing or produced code Semgrep could not parse: the
+    # generality check could not be run, which is not the rule's fault.
+    mutant_checked: bool = True
+    # The *target* code could not be analysed (e.g. Semgrep cannot parse a file). Never the
+    # rule's fault, so it is not sent to the LLM as something to repair.
+    target_error: str = ""
+    pre_locations: list[str] = field(default_factory=list)  # "path:line" of pre-fix matches
 
     @property
     def passed(self) -> bool:
         return (
             self.syntax_ok
+            and not self.target_error
             and self.matches_before > 0
             and self.matches_after == 0
+            and self.near_fix != 0
             and self.matches_mutant > 0
+            and not self.mutant_missed
         )
 
     def explain(self) -> str:
         """Human/LLM readable explanation of what went wrong (used by the repair loop)."""
         if not self.syntax_ok:
             return f"Rule is invalid Semgrep: {self.error}"
+        if self.target_error:
+            return f"The target code could not be analysed (not a rule problem): {self.target_error}"
         problems = []
         if self.matches_before == 0:
             problems.append("it does NOT match the vulnerable (pre-fix) code - it must")
+        elif self.near_fix == 0:
+            problems.append("it matches the pre-fix code only far away from the lines the fix changed - "
+                            "it must match the vulnerable code that the fix touched")
         if self.matches_after > 0:
             problems.append(
                 f"it matches the fixed (post-fix) code {self.matches_after} time(s) - it must not"
             )
-        if self.matches_mutant == 0 and self.matches_before > 0:
+        if self.matches_before > 0 and (self.matches_mutant == 0 or self.mutant_missed):
+            where = f" (lost at {', '.join(self.mutant_missed[:3])})" if self.mutant_missed else ""
             problems.append(
-                "it stops matching once local identifiers are renamed - it is overfitted to exact names"
+                f"it stops matching once local identifiers are renamed{where} - it is overfitted to exact names"
             )
         return "; ".join(problems) or "passed"
 

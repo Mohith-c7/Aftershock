@@ -114,7 +114,7 @@ def test_mutate_js():
     assert "function run(ph_v1, ph_v2) {" in out
     assert "// dir is user controlled" in out
     assert "let ph_v3 = 'ls ' + ph_v1;" in out
-    assert "const ph_v4 = { dir: ph_v1, ph_v3 }" in out  # object key kept, value renamed
+    assert "const ph_v4 = { dir: ph_v1, cmd: ph_v3 }" in out  # keys kept (incl. shorthand), values renamed
     assert "cp.exec(ph_v3, ph_v2.cwd)" in out  # require()d module and attributes kept
     assert "ph_v2.dir" in out and "fs.readFileSync" in out
     assert "const handler = (ph_v5) => run(ph_v5.query.dir)" in out  # function-valued const kept
@@ -200,11 +200,12 @@ def test_validate_fails_when_post_fix_file_does_not_parse():
     after = before + "\nx = (\n"
     res = validate_rule(OS_SYSTEM_RULE, _files(before, after))
     assert not res.passed
-    assert res.error and "could not parse post-fix file pkg/conv.py" in res.error, res.error
+    assert "could not parse post-fix file pkg/conv.py" in res.target_error, res.target_error
+    assert "not a rule problem" in res.explain()
 
 
 @needs_semgrep
 def test_validate_fails_when_pre_fix_file_does_not_parse():
     before = "import os\n\ndef f(cmd):\n    os.system(cmd)\n\ny = 1 +\n"
     res = validate_rule(BROAD_RULE, _files(before, "import os\n"))
-    assert not res.passed and res.error and "pre-fix" in res.error, res.error
+    assert not res.passed and "pre-fix" in res.target_error, res.target_error

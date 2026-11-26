@@ -12,11 +12,25 @@ def _response(text="{}", stop="end_turn"):
     )
 
 
+class _Stream:
+    def __init__(self, resp):
+        self.resp = resp
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self.resp
+
+
 class StubClient:
     def __init__(self, resp):
         self.kwargs = None
-        create = lambda **kw: (setattr(self, "kwargs", kw), resp)[1]  # noqa: E731
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=create))
+        stream = lambda **kw: (setattr(self, "kwargs", kw), _Stream(resp))[1]  # noqa: E731
+        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=stream))
 
 
 def test_returns_parsed_json_and_counts_tokens():
@@ -42,3 +56,19 @@ def test_invalid_json_raises():
     llm = ClaudeLLM("m", client=StubClient(_response("not json")))
     with pytest.raises(LLMError):
         llm.chat_json("s", [{"role": "user", "content": "x"}], {})
+
+
+def test_unusable_answers_are_format_errors():
+    from aftershock.llm import LLMFormatError
+
+    for resp in (_response("not json"), _response("[1, 2]"), _response("{}", "max_tokens")):
+        with pytest.raises(LLMFormatError):
+            ClaudeLLM("m", client=StubClient(resp)).chat_json("s", [{"role": "user", "content": "x"}], {})
+
+
+def test_refusal_is_not_a_format_error():
+    from aftershock.llm import LLMFormatError
+
+    with pytest.raises(LLMError) as exc:
+        ClaudeLLM("m", client=StubClient(_response("{}", "refusal"))).chat_json("s", [], {})
+    assert not isinstance(exc.value, LLMFormatError)

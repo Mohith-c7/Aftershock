@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import difflib
 import io
 import re
 import tempfile
@@ -133,35 +134,144 @@ JS_ARROW_SINGLE = re.compile(rf"(?<![\w$.])({JS_IDENT})\s*=>")
 JS_IMPORT_LINE = re.compile(r"^\s*import\b[^\n]*", re.MULTILINE)
 
 
+_REGEX_PREV_CHARS = set("(,=:[!&|?{};+-*%<>~^")
+_REGEX_PREV_WORDS = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void",
+                     "throw", "yield", "await", "instanceof"}
+
+
+def _regex_allowed(out: list[str], i: int) -> bool:
+    """Is a `/` at i the start of a regex literal (not division)? Decided by the previous token."""
+    j = i - 1
+    while j >= 0 and out[j] in " \t\r\n":
+        j -= 1
+    if j < 0 or out[j] in _REGEX_PREV_CHARS:
+        return True
+    k = j
+    while k >= 0 and (out[k].isalnum() or out[k] in "_$"):
+        k -= 1
+    return "".join(out[k + 1:j + 1]) in _REGEX_PREV_WORDS
+
+
 def _mask_js(code: str) -> str:
-    """Copy of code with string, template and comment contents replaced by spaces."""
+    """Copy of code with the *contents* of strings, template text, regex literals and comments
+    replaced by spaces. Code inside template `${...}` stays visible, so identifiers used there
+    are renamed together with their declaration."""
     out = list(code)
-    i, n = 0, len(code)
-    while i < n:
-        c = code[i]
-        if code.startswith("//", i):
-            end = code.find("\n", i)
-            end = n if end == -1 else end
-        elif code.startswith("/*", i):
-            end = code.find("*/", i + 2)
-            end = n if end == -1 else end + 2
-        elif c in "'\"`":
-            end = i + 1
-            while end < n and code[end] != c:
-                if code[end] == "\\":
-                    end += 1
-                elif c != "`" and code[end] == "\n":
-                    break
-                end += 1
-            end = min(end + 1, n)
-        else:
-            i += 1
-            continue
-        for j in range(i, end):
+    n = len(code)
+
+    def blank(a: int, b: int) -> None:
+        for j in range(a, b):
             if out[j] != "\n":
                 out[j] = " "
-        i = end
+
+    def code_until(i: int, closer: str | None) -> int:
+        """Scan code from i; stop after the `}` that closes a template expression (closer='}')."""
+        depth = 0
+        while i < n:
+            c = code[i]
+            if code.startswith("//", i):
+                end = code.find("\n", i)
+                end = n if end == -1 else end
+                blank(i, end)
+                i = end
+            elif code.startswith("/*", i):
+                end = code.find("*/", i + 2)
+                end = n if end == -1 else end + 2
+                blank(i, end)
+                i = end
+            elif c in "'\"":
+                end = i + 1
+                while end < n and code[end] not in (c, "\n"):
+                    end += 2 if code[end] == "\\" else 1
+                if end < n and code[end] == c:  # a real string; an unclosed quote is text (e.g. JSX "Don't")
+                    blank(i, end + 1)
+                    i = end + 1
+                else:
+                    i += 1
+            elif c == "`":
+                i = template(i + 1)
+            elif c == "/" and _regex_allowed(out, i):
+                end, in_class = i + 1, False
+                while end < n and code[end] != "\n" and (in_class or code[end] != "/"):
+                    if code[end] == "\\":
+                        end += 1
+                    elif code[end] == "[":
+                        in_class = True
+                    elif code[end] == "]":
+                        in_class = False
+                    end += 1
+                if end < n and code[end] == "/":
+                    blank(i, end + 1)
+                    i = end + 1
+                else:
+                    i += 1
+            elif c == "{":
+                depth += 1
+                i += 1
+            elif c == "}":
+                if closer and depth == 0:
+                    return i + 1
+                depth -= 1
+                i += 1
+            else:
+                i += 1
+        return n
+
+    def template(i: int) -> int:
+        """i is just after an opening backtick; mask text, recurse into ${...}; return end."""
+        start = i
+        while i < n:
+            if code[i] == "\\":
+                i += 2
+            elif code[i] == "`":
+                blank(start, i)
+                return i + 1
+            elif code.startswith("${", i):
+                blank(start, i)
+                i = code_until(i + 2, "}")
+                start = i
+            else:
+                i += 1
+        blank(start, n)
+        return n
+
+    code_until(0, None)
     return "".join(out)
+
+
+_OBJECT_PREV_CHARS = set("=(,:[?")
+_OBJECT_PREV_WORDS = {"return", "const", "let", "var", "export", "yield", "await", "default"}
+
+
+def _opens_object(masked: str, i: int) -> bool:
+    """Does the `{` at i open an object literal / destructuring pattern (not a block, a template
+    `${`, or a JSX `{expression}`)? Decided by the token before it."""
+    j = i - 1
+    while j >= 0 and masked[j] in " \t\r\n":
+        j -= 1
+    if j < 0:
+        return False
+    if masked[j] in _OBJECT_PREV_CHARS:
+        return not (masked[j] == "=" and j > 0 and masked[j - 1] == "=")  # `==` never precedes `{`
+    k = j
+    while k >= 0 and (masked[k].isalnum() or masked[k] in "_$"):
+        k -= 1
+    return masked[k + 1:j + 1] in _OBJECT_PREV_WORDS
+
+
+def _enclosing_brackets(masked: str) -> list[str]:
+    """For each position, the innermost open bracket around it: 'o' for an object literal or
+    destructuring pattern, '{' for other braces, '(' / '[' or ''."""
+    stack, out = [], []
+    for i, c in enumerate(masked):
+        out.append(stack[-1] if stack else "")
+        if c == "{":
+            stack.append("o" if _opens_object(masked, i) else "{")
+        elif c in "([":
+            stack.append(c)
+        elif c in "})]" and stack:
+            stack.pop()
+    return out
 
 
 def _param_names(params: str) -> list[str]:
@@ -210,14 +320,32 @@ def _mutate_js(code: str) -> str:
     if not mapping:
         return code
     pattern = re.compile(r"(?<![\w$.#])(" + "|".join(map(re.escape, mapping)) + r")(?![\w$])")
+    encl = _enclosing_brackets(masked)
     out, last = [], 0
     for m in pattern.finditer(masked):
         if _is_object_key(masked, m.start(), m.end()):
             continue
-        out += [code[last:m.start()], mapping[m.group(1)]]
+        name, new = m.group(1), mapping[m.group(1)]
+        if _is_shorthand_property(masked, m.start(), m.end(), encl):
+            # `{ path }` means `{ path: path }`: keep the key, rename only the value
+            brace = masked.rfind("{", 0, m.start())
+            is_export = masked[:brace].rstrip().endswith("export") if brace >= 0 else False
+            new = f"{new} as {name}" if is_export else f"{name}: {new}"
+        out += [code[last:m.start()], new]
         last = m.end()
     out.append(code[last:])
     return "".join(out)
+
+
+def _is_shorthand_property(masked: str, start: int, end: int, encl: list[str]) -> bool:
+    """`{ a, path }` / `{ path = 1 }` inside an object literal or destructuring pattern."""
+    if encl[start] != "o":
+        return False
+    before = masked[:start].rstrip()[-1:]
+    after = masked[end:].lstrip(" \t\r\n")
+    if before not in ("{", ","):
+        return False
+    return after[:1] in (",", "}") or (after.startswith("=") and not after.startswith(("==", "=>")))
 
 
 def mutate_identifiers(code: str, language: str) -> str:
@@ -279,23 +407,133 @@ def _count_on(rule_yaml: str, side: str, root: Path, targets: list[Path]) -> int
     return len(matches)
 
 
-def _count_matches(rule_yaml: str, side: str, root: Path, files: dict[str, str]) -> int:
-    """Write files under root and count the rule's matches there."""
+def _locate(rule_yaml: str, side: str, root: Path, files: dict[str, str]) -> list[tuple[str, int]]:
+    """Write files under root, run the rule, return (original path, start line) per match.
+    Raises _ParseFailure if Semgrep cannot parse a target file."""
     paths = _write_tree(root, files)
     if not paths:
-        return 0
+        return []
+    by_rel = {_safe_relpath(p).as_posix(): p for p in files}
     targets = paths if len(paths) <= MAX_FILE_ARGS else [root]
-    return _count_on(rule_yaml, side, root, targets)
+    matches, errors = run_semgrep_detailed(rule_yaml, targets)
+    if errors:
+        raise _parse_failure(side, root, errors[0])
+    out = []
+    for m in matches:
+        try:
+            rel = Path(m.path).resolve().relative_to(root.resolve()).as_posix()
+        except (ValueError, OSError):
+            rel = Path(m.path).as_posix()
+        out.append((by_rel.get(rel, rel), m.start_line))
+    return out
 
+
+# ------------------------------------------------------------- where the fix is
+
+NEAR_LINES = 10  # a pre-fix match this close to a changed line counts as "at the bug"
+
+
+def changed_lines(before: str | None, after: str | None) -> set[int]:
+    """Line numbers of the pre-fix file that the fix removed or replaced. A pure insertion marks
+    the lines around the insertion point. A deleted file counts as entirely changed."""
+    if before is None:
+        return set()
+    old = before.splitlines()
+    if after is None:
+        return set(range(1, len(old) + 1))
+    out: set[int] = set()
+    sm = difflib.SequenceMatcher(None, old, after.splitlines(), autojunk=False)
+    for tag, i1, i2, _, _ in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        out.update(range(i1 + 1, i2 + 1) if i2 > i1 else (i1, i1 + 1))
+    return {n for n in out if 1 <= n <= len(old)} or ({len(old)} if out and old else set())
+
+
+def _function_spans(code: str, language: str) -> list[tuple[int, int]]:
+    """(first, last) line of every Python function; empty for other languages."""
+    if language != "python":
+        return []
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return []
+    return [(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def is_near_fix(line: int, changed: set[int], spans: list[tuple[int, int]]) -> bool:
+    """A match belongs to the bug if it is within NEAR_LINES of a change, or in the same
+    (innermost) Python function as a change - taint sinks can sit far from an added check."""
+    if any(abs(line - c) <= NEAR_LINES for c in changed):
+        return True
+    inner = min((s for s in spans if s[0] <= line <= s[1]), key=lambda s: s[1] - s[0], default=None)
+    return inner is not None and any(inner[0] <= c <= inner[1] for c in changed)
+
+
+def format_ranges(lines: set[int]) -> str:
+    """{3,4,5,9} -> '3-5, 9'."""
+    out, run = [], []
+    for n in sorted(lines):
+        if run and n != run[-1] + 1:
+            out.append(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]))
+            run = []
+        run.append(n)
+    if run:
+        out.append(f"{run[0]}-{run[-1]}" if len(run) > 1 else str(run[0]))
+    return ", ".join(out)
+
+
+# ------------------------------------------------------------ target pre-check
+
+_PROBE_RULE = """rules:
+- id: aftershock-parse-probe
+  languages: [{language}]
+  message: probe
+  severity: INFO
+  patterns:
+  - pattern: $X
+  - metavariable-regex:
+      metavariable: $X
+      regex: '^\\b\\B$'
+"""  # matches nothing and has no literal tokens, so Semgrep parses every file it is given
+
+
+def parseable_files(files: list[FileChange]) -> tuple[list[FileChange], list[str]]:
+    """Drop files Semgrep cannot parse (on either side) before any LLM call, so a target problem is
+    never blamed on the rule. Returns (usable files, one message per dropped file)."""
+    bad: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="aftershock-probe-") as tmp:
+        for language in sorted({f.language for f in files}):
+            group = [f for f in files if f.language == language]
+            for side in ("before", "after"):
+                content = {f.path: getattr(f, side) for f in group if getattr(f, side) is not None}
+                root = Path(tmp) / language / side
+                paths = _write_tree(root, content)
+                if not paths:
+                    continue
+                by_rel = {_safe_relpath(p).as_posix(): p for p in content}
+                _, errors = run_semgrep_detailed(_PROBE_RULE.format(language=language), paths)
+                for err in errors:
+                    try:
+                        rel = Path(err.path).resolve().relative_to(root.resolve()).as_posix()
+                    except (ValueError, OSError):
+                        rel = err.path
+                    orig = by_rel.get(rel, rel)
+                    bad.setdefault(orig, f"{orig} ({side} the fix): {err.message}")
+    return [f for f in files if f.path not in bad], list(bad.values())
+
+
+# ------------------------------------------------------------------ validate
 
 def validate_rule(rule_yaml: str, files: list[FileChange]) -> ValidationResult:
     """Check a rule on the pre-fix, post-fix and mutated pre-fix versions of files.
 
-    If identifier mutation changes no file at all, generality cannot be tested
-    and matches_mutant is set to matches_before (the mutant check is neutral).
-    If Semgrep cannot (fully) parse any target file on any side, match counts are
-    unreliable, so the result fails (syntax_ok=False with an explanatory error).
-    Raises SemgrepError only if semgrep itself is unavailable.
+    Passing needs: >=1 pre-fix match, at least one of them near the code the fix changed; no
+    post-fix match; and every near-fix match still present (same line) after identifiers are
+    renamed. If renaming changes nothing or breaks parsing, the rename check is skipped
+    (mutant_checked=False) rather than failed. Target parse errors on the pre/post side are
+    reported as target_error, never as a rule error. Raises SemgrepError only if semgrep is missing.
     """
     error = check_rule(rule_yaml)
     if error:
@@ -306,19 +544,30 @@ def validate_rule(rule_yaml: str, files: list[FileChange]) -> ValidationResult:
     try:
         with tempfile.TemporaryDirectory(prefix="aftershock-val-") as tmp:
             root = Path(tmp)
-            n_before = _count_matches(rule_yaml, "pre-fix", root / "before", before)
-            n_after = _count_matches(rule_yaml, "post-fix", root / "after", after)
-            if mutant == before:
-                n_mutant = n_before
-            else:
-                n_mutant = _count_matches(rule_yaml, "mutant", root / "mutant", mutant)
+            pre = _locate(rule_yaml, "pre-fix", root / "before", before)
+            post = _locate(rule_yaml, "post-fix", root / "after", after)
+            checked, mut = mutant != before, pre
+            if checked:
+                try:
+                    mut = _locate(rule_yaml, "mutant", root / "mutant", mutant)
+                except _ParseFailure:
+                    checked, mut = False, pre  # our renamer broke the code: not the rule's fault
     except _ParseFailure as exc:
-        return ValidationResult(syntax_ok=False, error=str(exc))
+        return ValidationResult(True, target_error=str(exc))
     except SemgrepError as exc:
         if "not found" in str(exc):
             raise
         return ValidationResult(syntax_ok=False, error=str(exc))
-    return ValidationResult(True, n_before, n_after, n_mutant)
+
+    info = {f.path: (changed_lines(f.before, f.after), _function_spans(f.before or "", f.language))
+            for f in files}
+    near = [(p, ln) for p, ln in pre if p in info and is_near_fix(ln, *info[p])]
+    mut_set = set(mut)
+    missed = [f"{p}:{ln}" for p, ln in near if (p, ln) not in mut_set] if checked else []
+    return ValidationResult(
+        True, len(pre), len(post), len(mut), near_fix=len(near), mutant_missed=missed,
+        mutant_checked=checked, pre_locations=[f"{p}:{ln}" for p, ln in pre],
+    )
 
 
 def validate_on_paths(rule_yaml: str, before_dir: Path, after_dir: Path) -> ValidationResult:
