@@ -371,30 +371,60 @@ def watch(ecosystem: list[str] = typer.Option(["PyPI", "npm"], help="Ecosystems 
           targets: Path = typer.Option(None, exists=True, dir_okay=False, readable=True,
                                        help="File listing dirs / owner/repo to scan on new rules"),
           interval: int = typer.Option(0, help="Seconds between polls; 0 = run once"),
-          limit: int = typer.Option(20, help="Max advisories per ecosystem per poll")) -> None:
-    """Follow new OSV advisories: generate rules and scan your targets automatically."""
+          limit: int = typer.Option(20, help="Max advisories per ecosystem per poll"),
+          max_cost_per_day: float = typer.Option(None, help="USD of Claude usage allowed per UTC day "
+                                                            "(default AFTERSHOCK_MAX_DAILY_COST or 5; 0 = no limit)"),
+          notify: str = typer.Option(None, help="Slack-compatible webhook URL for new findings "
+                                                "(default AFTERSHOCK_NOTIFY_WEBHOOK)"),
+          fail_on_new: bool = typer.Option(False, "--fail-on-new",
+                                           help="Run once and exit 2 if there are new findings (cron / CI)")) -> None:
+    """Follow new OSV advisories: generate rules and scan your targets automatically.
+
+    Spend is capped per UTC day (the watcher resumes the next day), and new findings can be
+    sent to a webhook. Exit codes: 0 ok, 1 error, 2 new findings (with --fail-on-new)."""
     from .config import SUPPORTED_ECOSYSTEMS
-    from .watch import load_targets, poll_once
+    from dataclasses import replace
+
+    from .watch import load_targets, notify as send_notification, poll_once
 
     canonical = {e.lower(): e for e in SUPPORTED_ECOSYSTEMS}
     unknown = [e for e in ecosystem if e.lower() not in canonical]
     if unknown:
         raise typer.BadParameter(f"unsupported ecosystem(s) {unknown}; choose from {list(SUPPORTED_ECOSYSTEMS)}")
     ecosystem = [canonical[e.lower()] for e in ecosystem]
-    settings, store, llm = get_settings(), _store(), _llm()
+    settings = get_settings()
+    if max_cost_per_day is not None:
+        if max_cost_per_day < 0:
+            raise typer.BadParameter("--max-cost-per-day must be 0 or more")
+        settings = replace(settings, max_daily_cost=max_cost_per_day)
+    if notify is not None:
+        if not notify.startswith("https://"):
+            raise typer.BadParameter("--notify must be an https:// webhook URL")
+        settings = replace(settings, notify_webhook=notify)
+    if fail_on_new:
+        interval = 0
+    store, llm = _store(), _llm()
     target_list = load_targets(targets)
+    any_new = False
     while True:
         try:
             rep = poll_once(store, settings, llm, ecosystem, target_list, limit)
+            any_new |= bool(rep.new_findings)
             typer.echo(f"advisories={rep.advisories_seen} validated_rules={rep.rules_validated} "
-                       f"new_findings={len(rep.new_findings)}")
+                       f"new_findings={len(rep.new_findings)} spent=~${rep.spent_usd:.2f}"
+                       + ("  (daily budget reached)" if rep.budget_exhausted else ""))
+            if settings.notify_webhook and (rep.new_findings or rep.budget_exhausted):
+                send_notification(settings.notify_webhook, rep, _advisory_map(store))
         except Exception as e:  # e.g. OSV unreachable; keep the long-running watcher alive
             if interval <= 0:
-                raise
+                typer.secho(f"watch failed: {e}", fg="red")
+                raise typer.Exit(1) from None
             logging.getLogger("aftershock").warning("poll failed: %s", e)
         if interval <= 0:
             break
         time.sleep(interval)
+    if fail_on_new and any_new:
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -539,6 +569,10 @@ def doctor(offline: bool = typer.Option(False, "--offline", help="Skip the check
             failed = True
         except anthropic.APIError as e:
             _check(None, "ANTHROPIC_API_KEY", f"could not verify: {type(e).__name__}")
+    budget = f"${settings.max_daily_cost:g}/day" if settings.max_daily_cost else "no limit"
+    _check(True if settings.max_daily_cost else None, "watcher budget", budget)
+    _check(True if settings.notify_webhook else None, "AFTERSHOCK_NOTIFY_WEBHOOK",
+           "set (not shown)" if settings.notify_webhook else "not set (optional; watcher prints results only)")
     if settings.github_token:
         _check(True, "GITHUB_TOKEN", "set (optional; used only as an API fallback)")
     else:

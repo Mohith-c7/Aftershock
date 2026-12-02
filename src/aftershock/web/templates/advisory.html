@@ -1,39 +1,47 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge, findings_table %}
+{% from "_macros.html" import icon, sev, rule_status, findings_table, empty %}
 {% block title %}{{ advisory.id }}{% endblock %}
 {% block content %}
-<p><a href="/advisories">&larr; Advisories</a></p>
-<h1>{{ advisory.id }}</h1>
-<dl>
-  {% if advisory.summary %}<dt>Summary</dt><dd>{{ advisory.summary }}</dd>{% endif %}
-  {% if advisory.aliases %}<dt>Aliases</dt><dd>{{ advisory.aliases|join(", ") }}</dd>{% endif %}
-  <dt>Package</dt><dd>{{ advisory.package or "unknown" }} ({{ advisory.ecosystem or "?" }})</dd>
-  {% if advisory.severity %}<dt>Severity</dt><dd>{{ advisory.severity }}</dd>{% endif %}
-  {% if advisory.cwe_ids %}<dt>CWE</dt><dd>{{ advisory.cwe_ids|join(", ") }}</dd>{% endif %}
-  <dt>Fix commits</dt><dd>
-    {% for c in advisory.fix_commits %}<div><a href="{{ c.url }}">{{ c.url }}</a> <span class="muted">[{{ c.source }}]</span></div>
-    {% else %}<span class="muted">none found</span>{% endfor %}</dd>
-  <dt>Source</dt><dd><a href="{{ osv_link(advisory.id) }}">{{ advisory.id }} on osv.dev</a></dd>
+<header class="page-head detail">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/advisories">Advisories</a><span aria-hidden="true">/</span><span>{{ advisory.id }}</span></nav>
+  <div class="head-row">
+    <div class="head-main">
+      <h1 class="title-lg">{{ advisory.summary or advisory.id }}</h1>
+      <div class="meta-row">
+        {{ sev(advisory.severity) }}
+        <span>{{ advisory.id }}{% if advisory.aliases %} · {{ advisory.aliases|join(", ") }}{% endif %}</span>
+        {% if advisory.cwe_ids %}<span>{{ advisory.cwe_ids|join(", ") }}</span>{% endif %}
+      </div>
+    </div>
+    <a class="btn" href="{{ osv_link(advisory.id) }}">Open on osv.dev {{ icon("external", 14) }}</a>
+  </div>
+</header>
+
+<dl class="props">
+  <dt>Package</dt><dd>{{ advisory.package or "unknown" }}{% if advisory.ecosystem %} · {{ advisory.ecosystem }}{% endif %}</dd>
+  <dt>Fix commits</dt><dd>{% for c in advisory.fix_commits %}<div><a class="mono" href="{{ c.url }}">{{ c.url }}</a> <span class="subtlest small">from {{ c.source }}</span></div>{% else %}<span class="subtle">None found</span>{% endfor %}</dd>
 </dl>
 
-<h2>Rules ({{ rules|length }})</h2>
-{% if rules %}
-<table>
-  <tr><th>#</th><th>Rule</th><th>Language</th><th>Status</th><th>Validated against</th></tr>
-  {% for r in rules %}
-  <tr>
-    <td>{{ r.id }}</td>
-    <td><a href="/rules/{{ r.id }}">{{ r.rule_id }}</a></td>
-    <td>{{ r.language }}</td>
-    <td>{{ badge(r.status) }}</td>
-    <td>{% if r.commit_url %}<a href="{{ r.commit_url }}"><code>{{ r.commit_url.rsplit("/", 1)[-1][:10] }}</code></a>{% else %}<span class="muted">unknown</span>{% endif %}</td>
-  </tr>
-  {% endfor %}
-</table>
-{% else %}<p class="muted">No rules yet. Run <code>aftershock hunt {{ advisory.id }}</code>.</p>{% endif %}
+<section aria-labelledby="rules-h">
+  <div class="section-head"><h2 id="rules-h">Rules ({{ rules|length }})</h2></div>
+  {% if rules %}
+  <div class="rows">
+    {% for r in rules %}
+    <a class="row-link" href="/rules/{{ r.id }}"><span class="grow"><span class="mono" style="display:block; overflow-wrap:anywhere;">{{ r.rule_id }}</span>
+      <span class="small subtlest">{{ r.language }}{% if r.commit_url %} · learned from {{ r.commit_url.rsplit("/", 1)[-1][:7] }}{% endif %}</span></span>{{ rule_status(r) }}</a>
+    {% endfor %}
+  </div>
+  {% else %}
+  {{ empty("No rules yet", "Generate a rule from this advisory's fix.", "aftershock hunt " ~ advisory.id) }}
+  {% endif %}
+</section>
 
-<h2>Findings ({{ findings|length }})</h2>
-{% if findings %}
-{{ findings_table(findings, statuses, labels, here) }}
-{% else %}<p class="muted">No findings for this advisory.</p>{% endif %}
+<section aria-labelledby="findings-h">
+  <div class="section-head"><h2 id="findings-h">Findings ({{ findings|length }})</h2></div>
+  {% if findings %}
+  {{ findings_table(findings, advisories, here) }}
+  {% else %}
+  {{ empty("No findings for this advisory", "Scan your code with its rules.", "aftershock scan ./my-service --advisory " ~ advisory.id) }}
+  {% endif %}
+</section>
 {% endblock %}

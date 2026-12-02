@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -118,6 +119,23 @@ def _inside(path: Path, parent: Path) -> bool:
         return False
 
 
+CONTEXT_LINES = 3  # lines kept above and below a match for the dashboard
+MAX_CONTEXT_LINE = 400
+
+
+def code_context(path: Path, start: int, end: int) -> str:
+    """JSON {"start", "lines"}: the matched lines plus CONTEXT_LINES around them ('' if unreadable)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return ""
+    first = max(1, start - CONTEXT_LINES)
+    last = min(len(lines), max(end, start) + CONTEXT_LINES, first + 40)
+    chunk = [ln[:MAX_CONTEXT_LINE] for ln in lines[first - 1:last]]
+    return json.dumps({"start": first, "lines": chunk}) if chunk else ""
+
+
 def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = None,
               exclude: list[Path] | None = None) -> list[Finding]:
     """Run all `rules` over `root` once. Returns findings (new ones are saved if a store is given;
@@ -148,7 +166,8 @@ def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = N
             continue
         seen.add((rule.advisory_id, rel, m.start_line))
         f = Finding(rule_db_id=rule.id, advisory_id=rule.advisory_id, target=label, path=rel,
-                    start_line=m.start_line, end_line=m.end_line, snippet=m.snippet)
+                    start_line=m.start_line, end_line=m.end_line, snippet=m.snippet,
+                    context=code_context(Path(m.path), m.start_line, m.end_line))
         findings.append(f)
     if store is not None:
         store.save_findings(findings)

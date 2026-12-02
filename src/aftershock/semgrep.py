@@ -122,7 +122,7 @@ def rule_ids(rule_yaml: str) -> list[str]:
         return []
 
 
-_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", re.IGNORECASE)
+_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|WEBHOOK)", re.IGNORECASE)
 
 
 def _env() -> dict[str, str]:

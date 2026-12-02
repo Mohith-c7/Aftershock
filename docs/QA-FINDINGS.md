@@ -74,3 +74,30 @@ output · **Low** = polish.
 - NVD fallback for advisories without OSV fix commits.
 - Two Aftershock processes using the same database at once (watcher + dashboard).
 - Performance on a large repository (scan time, memory).
+
+
+## Benchmark - 20 real advisories, 2026-12-02
+
+`aftershock bench examples/bench-20.txt` (10 PyPI + 10 npm, picked across bug classes: path
+traversal, deserialization, XSS, injection, prototype pollution, ReDoS, sandbox escape), model
+`claude-opus-5-5`, breadth check on.
+
+| Result | Value |
+|---|---|
+| Advisories with a validated rule | **20 / 20** (22 rules: two advisories got a JS and a TS rule) |
+| Needed repair rounds | 6 (one needed 4 rounds) |
+| Claude cost | ~$3.39 total, ~$0.17 per advisory (471 k input tokens, 77 % of them cache writes; 78 k output) |
+| Wall time | 38 min (most of it fetching whole repositories for the breadth check) |
+| Flagged as possibly too broad | 3 rules: pyyaml (3 extra matches), langchain (8), bleach (1) |
+| Rename check skipped | 3 JS rules (minimist, jsonpath-plus, dompurify): the renamed copy did not parse or nothing was renamed |
+
+Spot checks: the ReDoS rules generalise to a regex *shape* (markdown2) or a code structure
+(path-to-regexp), not just the one vulnerable literal. The langchain rule is genuinely broad:
+`any($X.startswith($P) for $P in $PS)` matches ordinary code (its breadth hits include CI scripts).
+
+| ID | Sev | Area | Finding | Suggested fix |
+|---|---|---|---|---|
+| B-01 | Medium | Rule quality | A rule the breadth check flags is still marked validated and used by scans and the rule pack. | Mark such rules "needs review" (not used until a person accepts it); show the breadth hits to review. |
+| B-02 | Medium | Rule quality | "Validated" with the rename check skipped is weaker evidence, but looks the same. | Show it as validated-with-caveat; try a second renaming strategy for JS before skipping. |
+| B-03 | Low | Benchmark | `bench` measures yield, not precision: 20/20 says nothing about false positives elsewhere. | Add a negative corpus (popular clean projects) and report matches per rule. |
+| B-04 | Low | Performance | The breadth check clones whole repositories at depth 1 (gradio, mlflow, langchain are large). | Cache clones per repo and fetch only the fix commit into it; skip very large repos with a note. |

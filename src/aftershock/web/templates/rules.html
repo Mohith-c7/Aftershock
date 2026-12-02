@@ -1,26 +1,50 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge, filters, advisory_link %}
+{% from "_macros.html" import icon, rule_status, advisory_link, empty, ago %}
 {% block title %}Rules{% endblock %}
 {% block content %}
-<h1>Rules <span class="muted">({{ rules|length }}){% if advisory %} for {{ advisory }}{% endif %}</span></h1>
-{{ filters("/rules", status, statuses) }}
-{% if rules %}
-<table>
-  <tr><th>#</th><th>Rule</th><th>Advisory</th><th>Language</th><th>Status</th><th>Rounds</th><th>Validation (pre / post / mutant)</th></tr>
-  {% for r in rules %}
-  <tr>
-    <td>{{ r.id }}</td>
-    <td><a href="/rules/{{ r.id }}">{{ r.rule_id }}</a></td>
-    <td>{{ advisory_link(r.advisory_id) }}</td>
-    <td>{{ r.language }}</td>
-    <td>{{ badge(r.status) }}</td>
-    <td>{{ r.rounds }}</td>
-    <td>{% if r.validation %}{{ r.validation.matches_before }} / {{ r.validation.matches_after }} / {{ r.validation.matches_mutant }}
-      {{ badge("pass" if r.validation.passed else "fail") }}{% if r.validation.fixed_repo_matches > 0 %} <span class="badge b-draft" title="matches in the repository at the fix commit">broad? {{ r.validation.fixed_repo_matches }}</span>{% endif %}{% else %}<span class="muted">not run</span>{% endif %}</td>
-  </tr>
-  {% endfor %}
-</table>
-{% else %}
-<p class="muted">No rules{% if status %} with status {{ status }}{% endif %}.</p>
-{% endif %}
+<header class="page-head">
+  <h1>Rules{% if advisory %} <span class="subtle" style="font-weight: 400;">for {{ advisory }}</span>{% endif %}</h1>
+  <a class="btn" href="/export/rules.yaml" download>{{ icon("download") }}Rule pack</a>
+</header>
+{% set labels = {"validated": "Active", "rejected": "Retired or failed", "draft": "Draft"} %}
+<section>
+  <div class="toolbar">
+    <nav class="tabs" aria-label="Status">
+      <a class="tab" href="/rules{% if advisory %}?advisory={{ advisory|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge">{{ total }}</span></a>
+      {% for s in statuses %}
+      <a class="tab" href="/rules?status={{ s }}{% if advisory %}&amp;advisory={{ advisory|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>{{ labels[s] }} <span class="badge">{{ counts[s] }}</span></a>
+      {% endfor %}
+    </nav>
+  </div>
+  {% if rules %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Rule</th><th scope="col">Status</th><th scope="col">Checks</th><th scope="col">Learned from</th><th scope="col">Created</th></tr></thead>
+    <tbody>
+    {% for r in rules %}{% set v = r.validation %}{% set a = advisories.get(r.advisory_id) %}
+    <tr>
+      <td>
+        <a class="title mono" href="/rules/{{ r.id }}" style="overflow-wrap: anywhere;">{{ r.rule_id }}</a>
+        <div class="meta">{{ r.advisory_id }}{% if a and a.package %} · {{ a.package }}{% endif %} · {{ r.language }} · {{ "hand-written" if r.explanation == "hand-written" else "Claude, %d round%s"|format(r.rounds, "" if r.rounds == 1 else "s") }}</div>
+      </td>
+      <td>{{ rule_status(r) }}</td>
+      <td class="nowrap">
+        {% if v %}
+        {% set total_checks = 3 + (1 if v.near_fix >= 0 else 0) + (1 if v.mutant_checked else 0) + (1 if v.fixed_repo_matches >= 0 else 0) %}
+        {% set ok_checks = (1 if v.syntax_ok else 0) + (1 if v.matches_before > 0 else 0) + (1 if v.matches_after == 0 else 0) + (1 if v.near_fix > 0 else 0) + (1 if v.mutant_checked and v.matches_mutant > 0 and not v.mutant_missed else 0) + (1 if v.fixed_repo_matches == 0 else 0) %}
+        <span class="{{ '' if ok_checks == total_checks else 'subtle' }}">{{ ok_checks }}/{{ total_checks }}</span>
+        {% if v.fixed_repo_matches > 0 %}<span class="loz loz-warn" title="matches in the repository at the fix commit">May be broad</span>{% endif %}
+        {% else %}<span class="subtlest">Not run</span>{% endif %}
+      </td>
+      <td>{% if r.commit_url %}<a class="mono" href="{{ r.commit_url }}">{{ r.commit_url.rsplit("/", 1)[-1][:7] }}</a>{% else %}<span class="subtlest">unknown</span>{% endif %}</td>
+      <td class="nowrap subtle">{{ ago(r.created_at) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  {{ empty("No rules" ~ (" here" if status else " yet"), "Generate a rule from an advisory's fix, or validate one you wrote.", "aftershock hunt GHSA-xxxx-xxxx-xxxx") }}
+  {% endif %}
+</section>
 {% endblock %}

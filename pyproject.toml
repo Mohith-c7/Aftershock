@@ -29,7 +29,7 @@ aftershock = "aftershock.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aftershock = ["web/templates/*.html"]
+aftershock = ["web/templates/*.html", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

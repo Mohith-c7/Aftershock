@@ -149,6 +149,7 @@ class Rule:
     validation: ValidationResult | None = None
     id: int | None = None  # database id
     commit_url: str = ""  # fix commit the rule was validated against
+    created_at: str = ""  # UTC, from the database
 
 
 @dataclass
@@ -164,3 +165,5 @@ class Finding:
     snippet: str
     status: str = "new"  # new | confirmed | dismissed
     id: int | None = None
+    created_at: str = ""  # first seen (UTC, from the database)
+    context: str = ""  # JSON {"start": n, "lines": [...]}: the match plus a few lines around it

@@ -1,32 +1,40 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge %}
+{% from "_macros.html" import icon, sev, empty %}
 {% block title %}Advisories{% endblock %}
 {% block content %}
-<h1>Advisories <span class="muted">({{ advisories|length }})</span></h1>
-{% if advisories %}
-<table>
-  <tr><th>ID</th><th>Package</th><th>Ecosystem</th><th>CWE</th><th>Fix commits</th><th>Rules</th></tr>
-  {% for a in advisories %}
-  <tr>
-    <td><a class="nowrap" href="/advisories/{{ a.id|urlencode }}">{{ a.id }}</a>
-      {% if a.aliases %}<div class="muted">{{ a.aliases|join(", ") }}</div>{% endif %}
-      {% if a.summary %}<div>{{ a.summary }}</div>{% endif %}</td>
-    <td>{{ a.package }}</td>
-    <td>{{ a.ecosystem }}</td>
-    <td>{{ a.cwe_ids|join(", ") }}</td>
-    <td>{{ a.fix_commits|length }}
-      {% for c in a.fix_commits %}<div><a href="{{ c.url }}"><code>{{ c.repo_slug }}@{{ c.sha[:10] }}</code></a></div>{% endfor %}</td>
-    <td>
-      {% set summary = rule_summary.get(a.id) %}
-      {% if summary %}
-        {% for s in statuses if summary[s] %}<div>{{ badge(s) }} {{ summary[s] }}</div>{% endfor %}
-        <a href="/rules?advisory={{ a.id|urlencode }}">view rules</a>
-      {% else %}<span class="muted">none</span>{% endif %}
-    </td>
-  </tr>
-  {% endfor %}
-</table>
-{% else %}
-<p class="muted">No advisories yet. Run <code>aftershock ingest &lt;ID&gt;</code>.</p>
-{% endif %}
+<header class="page-head">
+  <h1>Advisories</h1>
+  <form method="get" action="/advisories" role="search">
+    <label class="search"><span class="sr-only">Search advisories</span>{{ icon("search") }}
+      <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Search" autocomplete="off" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
+  </form>
+</header>
+
+<section>
+  {% if advisories %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col" class="col-sev">Severity</th><th scope="col">Advisory</th><th scope="col">Fix</th><th scope="col">Rules</th><th scope="col" style="text-align: right;">Open findings</th></tr></thead>
+    <tbody>
+    {% for a in advisories %}{% set summary = rule_summary.get(a.id) %}
+    <tr>
+      <td class="col-sev">{{ sev(a.severity) }}</td>
+      <td>
+        <a class="title" href="/advisories/{{ a.id|urlencode }}">{{ a.summary or a.id }}</a>
+        <div class="meta"><span class="nowrap">{{ a.id }}</span> · {{ a.package or "unknown package" }}{% if a.ecosystem %} · {{ a.ecosystem }}{% endif %}{% if a.cwe_ids %} · {{ a.cwe_ids|join(", ") }}{% endif %}</div>
+      </td>
+      <td>{% for c in a.fix_commits[:2] %}<div><a class="mono" href="{{ c.url }}">{{ c.repo_slug }}@{{ c.sha[:7] }}</a></div>{% else %}<span class="subtlest">none found</span>{% endfor %}</td>
+      <td class="nowrap">{% if summary and summary.validated %}{{ summary.validated }} active{% elif summary %}<span class="subtle">{{ summary.values()|sum }} not active</span>{% else %}<span class="subtlest">none</span>{% endif %}</td>
+      <td style="text-align: right;">{% if open_by_adv[a.id] %}<a href="/advisories/{{ a.id|urlencode }}">{{ open_by_adv[a.id] }}</a>{% else %}<span class="subtlest">0</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% elif q %}
+  {{ empty("No advisories match “" ~ q ~ "”", "Try a package name, a GHSA or CVE id.", "", "/advisories", "Clear search") }}
+  {% else %}
+  {{ empty("No advisories yet", "Fetch an advisory and its fix commits from OSV.", "aftershock ingest GHSA-xxxx-xxxx-xxxx") }}
+  {% endif %}
+</section>
 {% endblock %}

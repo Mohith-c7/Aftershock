@@ -1,12 +1,56 @@
 {% extends "base.html" %}
-{% from "_macros.html" import filters, findings_table %}
+{% from "_macros.html" import icon, findings_table, empty %}
 {% block title %}Findings{% endblock %}
 {% block content %}
-<h1>Findings <span class="muted">({{ findings|length }})</span></h1>
-{{ filters("/findings", status, statuses) }}
-{% if findings %}
-{{ findings_table(findings, statuses, labels, here) }}
-{% else %}
-<p class="muted">No findings{% if status %} with status {{ status }}{% endif %}.</p>
-{% endif %}
+<header class="page-head">
+  <h1>Findings</h1>
+  <a class="btn" href="/export/findings.sarif" download>{{ icon("download") }}SARIF report</a>
+</header>
+
+{% set tab_labels = {"new": "To triage", "confirmed": "Confirmed", "dismissed": "Dismissed"} %}
+<section data-filter="{{ status or '' }}">
+  <div class="toolbar">
+    <nav class="tabs" aria-label="Status">
+      {% for s in statuses %}
+      <a class="tab" href="/findings?status={{ s }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>
+        {{ tab_labels[s] }} <span class="badge {{ 'badge-brand' if s == 'new' and counts[s] }} n {{ 'hot' if s == 'new' and counts[s] }}" data-count="{{ s }}">{{ counts[s] }}</span></a>
+      {% endfor %}
+      <a class="tab" href="/findings{% if q %}?q={{ q|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge" data-count="all">{{ all_total }}</span></a>
+    </nav>
+    <form method="get" action="/findings" role="search" data-filter-form>
+      {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+      <label class="search"><span class="sr-only">Search findings</span>{{ icon("search") }}
+        <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Search" autocomplete="off" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
+      <label class="field">Sort
+        <select class="input" name="sort" data-autosubmit>
+          {% for value, label in [("severity", "Severity"), ("newest", "Newest"), ("oldest", "Oldest")] %}
+          <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+      <noscript><button class="btn" type="submit">Apply</button></noscript>
+    </form>
+  </div>
+
+  {% if findings %}
+  {{ findings_table(findings, advisories, here) }}
+  <div class="table-foot" style="margin-top: 12px;">
+    <span class="hint"><span class="kbd">j</span> <span class="kbd">k</span> move · <span class="kbd">Enter</span> open · <span class="kbd">c</span> confirm · <span class="kbd">d</span> dismiss · <span class="kbd">u</span> undo · <span class="kbd">?</span> all shortcuts</span>
+    <span class="actions" style="align-items: center;">
+      <span>{{ (page_no - 1) * 50 + 1 }}–<span data-range-end>{{ (page_no - 1) * 50 + findings|length }}</span> of <span data-range-total>{{ total }}</span></span>
+      {% if pages > 1 %}
+      {% set base = query.copy() %}
+      {% if page_no > 1 %}{% set _ = base.update({"page": page_no - 1}) %}<a class="btn btn-sm" href="/findings?{{ base|urlencode }}" rel="prev">Previous</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Previous</span>{% endif %}
+      {% if page_no < pages %}{% set _ = base.update({"page": page_no + 1}) %}<a class="btn btn-sm" href="/findings?{{ base|urlencode }}" rel="next">Next</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Next</span>{% endif %}
+      {% endif %}
+    </span>
+  </div>
+  {% elif q %}
+  {{ empty("No findings match “" ~ q ~ "”", "Check the spelling, or search every status.", "", "/findings?q=" ~ q|urlencode if status else "/findings", "Search all statuses" if status else "Clear search") }}
+  {% elif status == "new" and all_total %}
+  {{ empty("You're all caught up", "No findings need triage. New ones appear here after a scan.", "", "/findings", "View all findings") }}
+  {% elif status %}
+  {{ empty("Nothing " ~ tab_labels[status]|lower ~ " yet", "Findings move here when you triage them.") }}
+  {% else %}
+  {{ empty("No findings yet", "Scan a project with your active rules to find variants of known bugs.", "aftershock scan ./my-service") }}
+  {% endif %}
+</section>
 {% endblock %}

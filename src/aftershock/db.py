@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .models import Advisory, Finding, FixCommit, Rule, ValidationResult
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS advisories (
     id          TEXT PRIMARY KEY,
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS findings (
     start_line  INTEGER NOT NULL,
     end_line    INTEGER NOT NULL,
     snippet     TEXT NOT NULL DEFAULT '',
+    context     TEXT NOT NULL DEFAULT '',     -- JSON: surrounding lines, for the dashboard
     status      TEXT NOT NULL DEFAULT 'new',  -- new | confirmed | dismissed
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (rule_db_id, target, path, start_line)
@@ -54,8 +55,13 @@ CREATE TABLE IF NOT EXISTS kv (
 
 class Store:
     def __init__(self, path: Path | str):
-        self.conn = sqlite3.connect(str(path))
+        # timeout/busy_timeout: wait up to 30 s for another writer (watcher + dashboard + scan
+        # share one file) instead of failing with "database is locked". WAL lets readers work
+        # while a write is in progress.
+        self.conn = sqlite3.connect(str(path), timeout=30)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout = 30000")
+        self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA foreign_keys = ON")
         version = self.conn.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
@@ -73,6 +79,9 @@ class Store:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(rules)")}
         if version < 2 and "commit_url" not in cols:  # v2: rules remember their fix commit
             self.conn.execute("ALTER TABLE rules ADD COLUMN commit_url TEXT NOT NULL DEFAULT ''")
+        fcols = {r["name"] for r in self.conn.execute("PRAGMA table_info(findings)")}
+        if version < 3 and "context" not in fcols:  # v3: findings keep the code around the match
+            self.conn.execute("ALTER TABLE findings ADD COLUMN context TEXT NOT NULL DEFAULT ''")
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -209,14 +218,17 @@ class Store:
                         (f.start_line, f.end_line, row["id"]),
                     )
             if row is not None:
+                if f.context:  # keep the surrounding code current for the dashboard
+                    self.conn.execute("UPDATE findings SET context = ? WHERE id = ?", (f.context, row["id"]))
                 claimed.add(row["id"])
                 f.status = row["status"]
                 out.append(None)
                 continue
             cur = self.conn.execute(
                 "INSERT OR IGNORE INTO findings (rule_db_id, advisory_id, target, path, start_line,"
-                " end_line, snippet) VALUES (?,?,?,?,?,?,?)",
-                (f.rule_db_id, f.advisory_id, f.target, f.path, f.start_line, f.end_line, f.snippet),
+                " end_line, snippet, context) VALUES (?,?,?,?,?,?,?,?)",
+                (f.rule_db_id, f.advisory_id, f.target, f.path, f.start_line, f.end_line, f.snippet,
+                 f.context),
             )
             if cur.rowcount == 0:
                 out.append(None)
@@ -237,6 +249,15 @@ class Store:
             args.append(advisory_id)
         rows = self.conn.execute(sql + " ORDER BY id DESC", args).fetchall()
         return [_finding_from_row(r) for r in rows]
+
+    def get_finding(self, finding_id: int) -> Finding | None:
+        row = self.conn.execute("SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone()
+        return _finding_from_row(row) if row else None
+
+    def kv_items(self, prefix: str) -> dict[str, str]:
+        rows = self.conn.execute("SELECT key, value FROM kv WHERE substr(key, 1, ?) = ?",
+                                 (len(prefix), prefix)).fetchall()
+        return {r["key"]: r["value"] for r in rows}
 
     def set_finding_status(self, finding_id: int, status: str) -> bool:
         if status not in ("new", "confirmed", "dismissed"):
@@ -266,7 +287,7 @@ def _rule_from_row(row: sqlite3.Row) -> Rule:
     return Rule(
         id=row["id"], advisory_id=row["advisory_id"], rule_id=row["rule_id"], language=row["language"],
         yaml=row["yaml"], status=row["status"], rounds=row["rounds"], explanation=row["explanation"],
-        validation=validation, commit_url=row["commit_url"] or "",
+        validation=validation, commit_url=row["commit_url"] or "", created_at=row["created_at"] or "",
     )
 
 
@@ -274,5 +295,5 @@ def _finding_from_row(row: sqlite3.Row) -> Finding:
     return Finding(
         id=row["id"], rule_db_id=row["rule_db_id"], advisory_id=row["advisory_id"], target=row["target"],
         path=row["path"], start_line=row["start_line"], end_line=row["end_line"], snippet=row["snippet"],
-        status=row["status"],
+        status=row["status"], created_at=row["created_at"] or "", context=row["context"] or "",
     )

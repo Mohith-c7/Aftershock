@@ -38,6 +38,9 @@ class Settings:
     max_repair_rounds: int
     github_token: str | None
     breadth_check: bool = True  # run validated rules over the whole repo at the fix commit
+    max_daily_cost: float = 5.0  # USD the watcher may spend on Claude per UTC day (0 = no limit)
+    max_daily_tokens: int = 2_000_000  # used when the model's price is unknown (0 = no limit)
+    notify_webhook: str | None = None  # Slack-compatible incoming webhook for watcher results
     user_agent: str = "aftershock/0.1 (+https://github.com/Mohith-c7/Aftershock)"
 
     @property
@@ -113,6 +116,9 @@ def get_settings() -> Settings:
         max_repair_rounds=_int_env("AFTERSHOCK_MAX_REPAIRS", 3, 0, 10),
         github_token=os.environ.get("GITHUB_TOKEN") or None,
         breadth_check=os.environ.get("AFTERSHOCK_BREADTH_CHECK", "1").strip().lower() not in ("0", "false", "no"),
+        max_daily_cost=_float_env("AFTERSHOCK_MAX_DAILY_COST", 5.0),
+        max_daily_tokens=_int_env("AFTERSHOCK_MAX_DAILY_TOKENS", 2_000_000, 0, 10**10),
+        notify_webhook=_webhook_env("AFTERSHOCK_NOTIFY_WEBHOOK"),
     )
     for d in (s.data_dir, s.cache_dir, s.rules_dir):
         d.mkdir(parents=True, exist_ok=True)
@@ -130,6 +136,28 @@ def _int_env(name: str, default: int, low: int, high: int) -> int:
     if not low <= value <= high:
         raise ValueError(f"{name} must be between {low} and {high}, got {value}")
     return value
+
+
+def _float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"{name} must be 0 or more, got {value}")
+    return value
+
+
+def _webhook_env(name: str) -> str | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    if not raw.startswith("https://"):
+        raise ValueError(f"{name} must be an https:// URL")
+    return raw
 
 
 def language_for(path: str) -> str | None:

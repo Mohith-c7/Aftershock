@@ -66,7 +66,7 @@ aftershock scan ./my-service corydolphin/flask-cors@3.0.8 --sarif findings.sarif
 aftershock scan . --fail-on-findings      # for CI: exit code 2 when there are findings
 aftershock scan . --fail-on-new           # for PRs: exit 2 only for findings not seen before
 
-# 4. Triage
+# 4. Triage - in the terminal or in the dashboard
 aftershock findings
 aftershock triage 1 confirmed
 aftershock serve                       # dashboard at http://127.0.0.1:8000
@@ -109,9 +109,29 @@ aftershock watch --targets targets.txt --interval 3600
 ```
 The first run only records the current position; later runs process new advisories.
 
+Built for running unattended:
+- **Daily budget** - Claude spend is capped per UTC day (`AFTERSHOCK_MAX_DAILY_COST`, default `$5`,
+  or `--max-cost-per-day`). When it is reached the watcher stops, keeps its place and resumes the next
+  day. Models without a known price are capped by tokens instead (`AFTERSHOCK_MAX_DAILY_TOKENS`).
+- **Alerts** - set `AFTERSHOCK_NOTIFY_WEBHOOK` (or `--notify`) to a Slack-compatible https webhook to
+  get new findings as a message; the JSON body also carries the findings for other receivers.
+- **Cron / CI** - `aftershock watch --targets targets.txt --fail-on-new` runs once and exits `2` when
+  there are new findings.
+- **Shared database** - the watcher, scans and the dashboard can run at the same time (SQLite WAL
+  mode with a 30 s wait instead of "database is locked").
+
+## Dashboard
+`aftershock serve` opens a local dashboard: an overview with what needs triage and the watcher's
+budget, a findings inbox (search, sort, severity, confirm / dismiss), and detail pages that show the
+matched code, why a rule fired, and every validation check a rule passed. It works offline (no fonts
+or scripts from the network), follows your light / dark setting, and works down to phone width.
+
 ## Measure it
+On 20 real advisories (`examples/bench-20.txt`, 10 PyPI + 10 npm) Claude produced a validated rule
+for all 20, 6 after repair rounds, for about $3.40 in total; the breadth check flagged 3 of the 22
+rules as possibly too broad (details in `docs/QA-FINDINGS.md`).
 ```bash
-aftershock bench examples/seeds.txt
+aftershock bench examples/bench-20.txt
 # per advisory: validated in N round(s) / no valid rule
 # yield: 2/3 (67%)   needed repair: 1   tokens: ...
 ```

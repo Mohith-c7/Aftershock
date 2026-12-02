@@ -1,0 +1,25 @@
+# Benchmark set for `aftershock bench` - 10 PyPI + 10 npm advisories with GitHub fix commits,
+# picked across bug classes (picked from OSV on 2026-12-02; harder classes such as ReDoS and
+# sandbox escapes are included on purpose).
+# PyPI
+GHSA-xc3p-ff3m-f46v   # flask-cors: path traversal / unnormalized path (CWE-22)
+GHSA-rprw-h62v-c2w7   # pyyaml: unsafe deserialization (CWE-502)
+GHSA-5cjw-f85j-cv6r   # tornado: open redirect (CWE-601)
+GHSA-m842-4qm8-7gpq   # gradio: arbitrary file access (CWE-22)
+GHSA-wqmh-qccw-pqwf   # mlflow: path traversal in trace ids (CWE-22)
+GHSA-gr75-jv2w-4656   # langchain: path traversal in file search (CWE-22, CWE-59)
+GHSA-q65m-pv3f-wr5r   # bleach: XSS with noscript/raw tags (CWE-79)
+GHSA-xvp8-3mhv-424c   # lxml-html-clean: <base> tag injection (CWE-116)
+GHSA-cpwx-vrp4-4pq7   # jinja2: sandbox breakout via attr filter (CWE-1336)
+GHSA-jr9p-r423-9m2r   # markdown2: ReDoS (CWE-1333)
+# npm
+GHSA-xvch-5gv4-984h   # minimist: prototype pollution (CWE-1321)
+GHSA-xxjr-mmjv-4gpg   # lodash: prototype pollution in unset/omit (CWE-1321)
+GHSA-ghr5-ch3p-vcr6   # ejs: pollution protection (CWE-1321)
+GHSA-p8wg-vrv2-v86f   # handlebars: JS injection via own-property check bypass (CWE-184)
+GHSA-pqg4-j6r4-53mv   # shell-quote: command injection via line terminator (CWE-78)
+GHSA-qw6h-vgh9-j6wx   # express: XSS via response.redirect() (CWE-79)
+GHSA-hw8r-x6gr-5gjp   # jsonpath-plus: remote code execution (CWE-94)
+GHSA-6gmq-8vp8-gcm6   # xmldom: XML fragment injection (CWE-116)
+GHSA-rhx6-c78j-4q9w   # path-to-regexp: ReDoS (CWE-1333)
+GHSA-mmhx-hmjr-r674   # dompurify: prototype pollution tampering (CWE-1321)

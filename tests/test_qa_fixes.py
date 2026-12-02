@@ -208,3 +208,28 @@ def test_pack_keeps_only_trusted_references_and_normalises_cwe():
     assert "https://github.com/advisories/GHSA-a" in refs
     assert "https://cwe.mitre.org/data/definitions/22.html" in refs
     assert not any("evil" in r or r.startswith(("http:", "javascript:")) for r in refs)
+
+
+def test_v2_database_gains_finding_context(tmp_path):
+    db = tmp_path / "v2.db"
+    conn = sqlite3.connect(db)
+    conn.executescript("""
+        CREATE TABLE findings (id INTEGER PRIMARY KEY AUTOINCREMENT, rule_db_id INTEGER NOT NULL,
+          advisory_id TEXT NOT NULL, target TEXT NOT NULL, path TEXT NOT NULL, start_line INTEGER NOT NULL,
+          end_line INTEGER NOT NULL, snippet TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (rule_db_id, target, path, start_line));
+        PRAGMA user_version = 2;""")
+    conn.close()
+    store = Store(db)
+    cols = {r["name"] for r in store.conn.execute("PRAGMA table_info(findings)")}
+    assert "context" in cols and store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_scan_stores_code_context(tmp_path):
+    import json as _json
+
+    src = tmp_path / "app.py"
+    src.write_text("".join(f"line{i}\n" for i in range(1, 11)), encoding="utf-8")
+    ctx = _json.loads(scan.code_context(src, 5, 5))
+    assert ctx["start"] == 2 and ctx["lines"][0] == "line2" and ctx["lines"][-1] == "line8"
+    assert scan.code_context(tmp_path / "missing.py", 1, 1) == ""

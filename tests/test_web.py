@@ -83,7 +83,7 @@ def test_overview(client: TestClient):
     r = client.get("/")
     assert r.status_code == 200
     assert "Overview" in r.text
-    assert ADV_ID in r.text
+    assert "Directory traversal in Flask-CORS" in r.text and "Triage queue" in r.text
     assert "app/views.py:42" in r.text
 
 
@@ -94,7 +94,7 @@ def test_advisories(client: TestClient):
     assert "flask-cors" in r.text
     assert "CWE-22" in r.text
     assert f"https://github.com/corydolphin/flask-cors/commit/{SHA}" in r.text
-    assert "validated" in r.text
+    assert "1 active" in r.text
 
 
 def test_rules_list_and_filter(client: TestClient, db: dict):
@@ -118,15 +118,14 @@ def test_rule_detail(client: TestClient, db: dict):
     assert f'href="/advisories/{ADV_ID}"' in r.text
     assert f"https://github.com/corydolphin/flask-cors/commit/{SHA}" in r.text
     assert "Retire this rule" in r.text
-    assert 'class="badge b-pass"' in r.text
-    assert 'class="badge b-fail"' not in r.text
+    assert "st-pass" in r.text and "st-fail" not in r.text
 
 
 def test_rule_not_found(client: TestClient):
     r = client.get("/rules/9999")
     assert r.status_code == 404 and "Rule #9999 does not exist." in r.text and "<html" in r.text
     r = client.get("/rules/not-a-number")
-    assert r.status_code == 404 and "<html" in r.text and "{" not in r.text.split("<main>")[1][:200]
+    assert r.status_code == 404 and "<html" in r.text and "{" not in r.text.split('id="content" tabindex="-1">')[1][:300]
 
 
 def test_findings_escaped(client: TestClient):
@@ -287,3 +286,104 @@ def test_rule_can_be_retired_and_reenabled(client: TestClient, db: dict):
 
 def test_overview_counts_are_inside_links(client: TestClient, db: dict):
     assert 'aria-label="1 validated rules"' in client.get("/").text
+
+
+# ---- redesigned dashboard ---------------------------------------------------------------------
+
+def test_stylesheet_is_served_locally(client: TestClient):
+    page = client.get("/").text
+    assert '<link rel="stylesheet" href="/static/app.css">' in page
+    css = client.get("/static/app.css")
+    assert css.status_code == 200 and "--brand" in css.text
+    assert "https://" not in page.split("<body>")[0]  # nothing loaded from the network
+
+
+def test_finding_detail_page(client: TestClient, db: dict):
+    fid = db["finding_id"]
+    r = client.get(f"/findings/{fid}")
+    assert r.status_code == 200
+    assert "app/views.py:42-43" in r.text and "acme/webapp" in r.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in r.text and "<script>alert(1)" not in r.text
+    assert f'action="/findings/{fid}/status"' in r.text and "Why this was flagged" in r.text
+    assert client.get("/findings/9999").status_code == 404
+
+
+def test_findings_search_sort_and_counts(client: TestClient):
+    assert "acme/webapp" in client.get("/findings?q=views.py").text
+    assert "acme/webapp" in client.get("/findings?q=FLASK-CORS").text  # package, case-insensitive
+    miss = client.get("/findings?q=nothing-like-this")
+    assert "No findings match" in miss.text and "acme/webapp" not in miss.text
+    assert client.get("/findings?sort=oldest&page=99").status_code == 200  # clamps to the last page
+    assert 'data-count="new">1<' in client.get("/findings").text  # needs-triage counter
+
+
+def test_sidebar_shows_open_count(client: TestClient):
+    assert 'aria-label="1 need triage"' in client.get("/rules").text
+
+
+def test_advisories_search(client: TestClient):
+    assert ADV_ID in client.get("/advisories?q=cors").text
+    assert "No advisories match" in client.get("/advisories?q=zzz").text
+
+
+def test_empty_database_shows_getting_started(tmp_path):
+    c = TestClient(create_app(tmp_path / "empty.db"), base_url="http://127.0.0.1")
+    assert "aftershock scan" in c.get("/").text
+    assert "aftershock ingest" in c.get("/advisories").text
+    assert "aftershock hunt" in c.get("/rules").text
+
+
+# ---- micro-interactions (JSON triage for the dashboard script) ------------------------------
+
+def test_triage_returns_json_with_counts_for_the_script(client: TestClient, db: dict):
+    fid = db["finding_id"]
+    r = client.post(f"/findings/{fid}/status", data={"status": "dismissed"}, headers={"Accept": "application/json"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body == {"id": fid, "status": "dismissed", "previous": "new",
+                    "counts": {"new": 0, "confirmed": 0, "dismissed": 1}}
+    undo = client.post(f"/findings/{fid}/status", data={"status": "new"}, headers={"Accept": "application/json"})
+    assert undo.json()["previous"] == "dismissed" and undo.json()["counts"]["new"] == 1
+    missing = client.post("/findings/9999/status", data={"status": "new"}, headers={"Accept": "application/json"})
+    assert missing.status_code == 404 and missing.json() == {"error": "Finding #9999 does not exist."}
+
+
+def test_rule_status_json_and_errors(client: TestClient, db: dict):
+    rid = db["rule_id"]
+    r = client.post(f"/rules/{rid}/status", data={"status": "rejected"}, headers={"Accept": "application/json"})
+    assert r.json() == {"id": rid, "status": "rejected", "previous": "validated"}
+
+
+def test_scripts_are_served_and_csp_allows_them(client: TestClient):
+    page = client.get("/")
+    assert '<script src="/static/app.js" defer></script>' in page.text
+    assert "script-src" not in page.headers["content-security-policy"]  # default-src 'self' covers them
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/theme.js").status_code == 200
+
+
+def test_code_context_and_explanation_render(tmp_path):
+    import json as _json
+    path = tmp_path / "ctx.db"
+    store = Store(path)
+    store.save_advisory(Advisory(id=ADV_ID, summary="Traversal", package="flask-cors"))
+    rid = store.save_rule(Rule(ADV_ID, "r", "python", RULE_YAML, status="validated",
+                               explanation="Path bypass (CWE-22): source=request.path; sink=try_match; fix=unquote first",
+                               validation=ValidationResult(syntax_ok=True, matches_before=1)))
+    ctx = _json.dumps({"start": 6, "lines": ["def check(x):", "    if try_match(request.path, x):", "        return True"]})
+    fid = store.save_finding(Finding(rule_db_id=rid, advisory_id=ADV_ID, target="t", path="a.py", start_line=7,
+                                     end_line=7, snippet="if try_match(request.path, x):", context=ctx))
+    store.close()
+    c = TestClient(create_app(path), base_url="http://127.0.0.1")
+    page = c.get(f"/findings/{fid}").text
+    assert '<span class="ln hit"><span class="no">7</span>' in page and '<span class="no">6</span>' in page
+    assert "Untrusted input</dt><dd>request.path" in page and "Reaches</dt><dd>try_match" in page
+    assert "source=" not in page
+
+
+def test_explain_parts():
+    from aftershock.web.app import explain_parts
+
+    assert explain_parts("hand-written") == {}
+    assert explain_parts("Plain words") == {"summary": "Plain words"}
+    assert explain_parts("Bug: source=a; sink=b; fix=c") == {"summary": "Bug", "source": "a", "sink": "b", "fix": "c"}
