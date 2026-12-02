@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
+from enum import Enum
 from pathlib import Path
 
 import httpx
@@ -42,7 +44,11 @@ def ingest(vuln_id: str = typer.Argument(..., help="GHSA-..., PYSEC-..., or CVE-
     """Fetch an advisory and its fix commits."""
     from .pipeline import ingest as do_ingest
 
-    adv = do_ingest(vuln_id, _store(), get_settings())
+    try:
+        adv = do_ingest(vuln_id, _store(), get_settings())
+    except httpx.HTTPError as e:
+        typer.secho(f"{vuln_id}: could not fetch ({e})", fg="red")
+        raise typer.Exit(1)
     if adv is None:
         typer.secho(f"{vuln_id}: not found", fg="red")
         raise typer.Exit(1)
@@ -58,10 +64,15 @@ def ingest(vuln_id: str = typer.Argument(..., help="GHSA-..., PYSEC-..., or CVE-
 def hunt(vuln_id: str, scan: list[str] = typer.Option([], "--scan", help="Also scan these dirs / owner/repo")) -> None:
     """Ingest an advisory, generate + validate a rule, optionally scan targets with it."""
     from .llm import LLMError
-    from .pipeline import hunt as do_hunt, ingest as do_ingest
+    from .pipeline import hunt as do_hunt
+    from .pipeline import ingest as do_ingest
 
     settings, store = get_settings(), _store()
-    adv = do_ingest(vuln_id, store, settings)
+    try:
+        adv = do_ingest(vuln_id, store, settings)
+    except httpx.HTTPError as e:
+        typer.secho(f"{vuln_id}: could not fetch ({e})", fg="red")
+        raise typer.Exit(1)
     if adv is None or not adv.fix_commits:
         typer.secho(f"{vuln_id}: no advisory or no fix commit", fg="red")
         raise typer.Exit(1)
@@ -70,17 +81,26 @@ def hunt(vuln_id: str, scan: list[str] = typer.Option([], "--scan", help="Also s
     llm = _llm()
     try:
         rules = do_hunt(adv, store, settings, llm)
-    except (LLMError, SemgrepError, httpx.HTTPError) as e:
+    except (LLMError, SemgrepError, httpx.HTTPError, ValueError) as e:
         typer.secho(str(e), fg="red")
         raise typer.Exit(1)
     if not rules:
         typer.secho("No supported source files in the fix commit(s).", fg="yellow")
     for r in rules:
         _print_rule(r)
-    typer.echo(f"tokens: {llm.input_tokens} in / {llm.output_tokens} out")
+    typer.echo(_token_line(llm))
     validated = [r for r in rules if r.status == "validated"]
     if scan and validated:
-        _scan(scan, validated, store)
+        _, failed = _scan(scan, validated, store)
+        if failed:
+            raise typer.Exit(1)
+
+
+def _token_line(llm) -> str:
+    models = ", ".join(f"{m} x{n}" for m, n in getattr(llm, "models", {}).items())
+    return (f"tokens: {llm.input_tokens} in / {llm.output_tokens} out, cache read "
+            f"{getattr(llm, 'cache_read_tokens', 0)} / write {getattr(llm, 'cache_write_tokens', 0)}"
+            + (f"  [{models}]" if models else ""))
 
 
 def _print_rule(r: Rule) -> None:
@@ -94,28 +114,74 @@ def _print_rule(r: Rule) -> None:
         typer.echo(f"    {r.explanation}")
 
 
+def _commit_choice(adv, commit: str | None) -> list:
+    """The advisory's fix commits to try: all of them, or the one matching --commit (sha or URL)."""
+    if not commit:
+        return adv.fix_commits
+    from .models import FixCommit
+    from .sources import commits_from_urls
+
+    wanted = commit.strip().rstrip("/").lower()
+    for c in adv.fix_commits:
+        if c.sha.lower().startswith(wanted) or wanted.endswith(c.sha.lower()) or wanted == c.url.lower():
+            return [c]
+    parsed = commits_from_urls([commit], "manual")
+    if parsed:
+        return parsed
+    if adv.fix_commits and re.fullmatch(r"[0-9a-f]{7,40}", wanted):
+        c = adv.fix_commits[0]
+        return [FixCommit(c.owner, c.repo, wanted, "manual")]
+    raise typer.BadParameter(f"{commit} is not a fix commit of {adv.id} (give a SHA or GitHub commit URL)")
+
+
 @app.command("add-rule")
-def add_rule(rule_file: Path, vuln_id: str = typer.Option(..., "--advisory", help="Advisory the rule targets")) -> None:
+def add_rule(rule_file: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+             vuln_id: str = typer.Option(..., "--advisory", help="Advisory the rule targets"),
+             commit: str = typer.Option(None, help="Fix commit SHA or URL to validate against "
+                                                   "(default: try each fix commit until one validates)")) -> None:
     """Validate a hand-written rule against an advisory's fix and store it (no LLM needed)."""
+    import yaml
+
     from . import github
     from .generate import _normalise_rule, select_files
-    from .pipeline import _client, _write_rule_file, ingest as do_ingest
+    from .pipeline import _client, _write_rule_file
+    from .pipeline import ingest as do_ingest
     from .validate import validate_rule
 
     settings, store = get_settings(), _store()
-    adv = store.get_advisory(vuln_id) or do_ingest(vuln_id, store, settings)
+    try:
+        adv = store.get_advisory(vuln_id) or do_ingest(vuln_id, store, settings)
+    except httpx.HTTPError as e:
+        typer.secho(f"could not fetch {vuln_id}: {e}", fg="red")
+        raise typer.Exit(1)
     if adv is None or not adv.fix_commits:
         typer.secho("advisory or fix commit not found", fg="red")
         raise typer.Exit(1)
-    with _client(settings) as client:
-        diff = github.fetch_commit_diff(adv.fix_commits[0], settings.cache_dir, client=client, token=settings.github_token)
-    rule_yaml, rule_id = _normalise_rule(rule_file.read_text(encoding="utf-8"), adv.id, "")
-    import yaml
-
+    try:
+        rule_yaml, rule_id = _normalise_rule(rule_file.read_text(encoding="utf-8"), adv.id, "")
+    except (ValueError, yaml.YAMLError) as e:
+        typer.secho(f"{rule_file}: {e}", fg="red")
+        raise typer.Exit(1)
     langs = yaml.safe_load(rule_yaml)["rules"][0].get("languages", [])
     langs = [langs] if isinstance(langs, str) else list(langs)
-    files = [f for f in select_files(diff) if f.language in langs]
-    result = validate_rule(rule_yaml, files)
+    result = None
+    with _client(settings) as client:
+        for fix in _commit_choice(adv, commit):
+            try:
+                diff = github.fetch_commit_diff(fix, settings.cache_dir, client=client, token=settings.github_token)
+            except (httpx.HTTPError, ValueError) as e:
+                typer.secho(f"  {fix.url}: could not fetch ({e})", fg="yellow")
+                continue
+            files = [f for f in select_files(diff) if f.language in langs]
+            if not files:
+                continue
+            result = validate_rule(rule_yaml, files)
+            typer.echo(f"  {fix.url}: {'validated' if result.passed else result.explain()}")
+            if result.passed:
+                break
+    if result is None:
+        typer.secho(f"No fix commit changes {'/'.join(langs)} source files.", fg="red")
+        raise typer.Exit(1)
     rule = Rule(adv.id, rule_id, langs[0] if langs else "", rule_yaml,
                 status="validated" if result.passed else "rejected", validation=result,
                 explanation="hand-written")
@@ -126,9 +192,9 @@ def add_rule(rule_file: Path, vuln_id: str = typer.Option(..., "--advisory", hel
 
 
 @app.command()
-def rules(status: str = typer.Option(None, help="validated | draft | rejected")) -> None:
+def rules(status: RuleStatus = typer.Option(None, help="Only rules with this status")) -> None:
     """List generated rules."""
-    for r in _store().list_rules(status=status):
+    for r in _store().list_rules(status=status.value if status else None):
         _print_rule(r)
 
 
@@ -137,25 +203,28 @@ def show_rule(rule_db_id: int) -> None:
     """Print a rule's YAML."""
     r = _store().get_rule(rule_db_id)
     if not r:
+        typer.secho(f"rule #{rule_db_id} not found", fg="red")
         raise typer.Exit(1)
     _print_rule(r)
     typer.echo(r.yaml)
 
 
-def _scan(targets: list[str], rules_: list[Rule], store: Store) -> list:
+def _scan(targets: list[str], rules_: list[Rule], store: Store) -> tuple[list, int]:
+    """Scan each target; returns (non-dismissed findings, number of targets that failed)."""
     import subprocess
 
     from .scan import resolve_target, scan_path
     from .semgrep import SemgrepError
 
     settings = get_settings()
-    all_findings = []
+    all_findings, failed = [], 0
     for t in targets:
         try:
             path, label = resolve_target(t, settings.cache_dir)
-            found = scan_path(path, label, rules_, store)
+            found = scan_path(path, label, rules_, store, exclude=[settings.data_dir])
         except (ValueError, subprocess.CalledProcessError, SemgrepError) as e:
             typer.secho(f"{t}: scan failed: {e}", fg="red")
+            failed += 1
             continue
         dismissed = [f for f in found if f.status == "dismissed"]
         found = [f for f in found if f.status != "dismissed"]  # triage decisions stick
@@ -164,37 +233,58 @@ def _scan(targets: list[str], rules_: list[Rule], store: Store) -> list:
         typer.echo(f"{label}: {len(found)} finding(s){hidden}")
         for f in found:
             typer.echo(f"  [{f.advisory_id}] {f.path}:{f.start_line}  {f.snippet.strip().splitlines()[0][:100] if f.snippet.strip() else ''}")
-    return all_findings
+    return all_findings, failed
 
 
 @app.command("scan")
-def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs or owner/repo"),
+def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs/files, owner/repo or owner/repo@ref"),
              advisory: str = typer.Option(None, help="Only rules for this advisory"),
-             sarif: Path = typer.Option(None, help="Also write a SARIF file")) -> None:
-    """Scan code with every validated rule (or one advisory's rules)."""
+             sarif: Path = typer.Option(None, help="Also write a SARIF file"),
+             fail_on_findings: bool = typer.Option(False, "--fail-on-findings",
+                                                   help="Exit 2 if any (non-dismissed) finding is reported")) -> None:
+    """Scan code with every validated rule (or one advisory's rules).
+
+    Exit codes: 0 ok, 1 a target could not be scanned, 2 findings (with --fail-on-findings)."""
     store = _store()
     rules_ = store.list_rules(status="validated", advisory_id=advisory)
     if not rules_:
         typer.secho("No validated rules yet - run `aftershock hunt` first.", fg="yellow")
         raise typer.Exit(1)
-    findings = _scan(targets, rules_, store)
+    findings, failed = _scan(targets, rules_, store)
     if sarif:
         from .export import findings_to_sarif, write_sarif
 
         write_sarif(findings_to_sarif(findings, {r.id: r for r in rules_}, _advisory_map(store)), sarif)
         typer.echo(f"SARIF written to {sarif}")
+    if failed:
+        raise typer.Exit(1)
+    if fail_on_findings and findings:
+        raise typer.Exit(2)
+
+
+class FindingStatus(str, Enum):
+    new = "new"
+    confirmed = "confirmed"
+    dismissed = "dismissed"
+
+
+class RuleStatus(str, Enum):
+    validated = "validated"
+    draft = "draft"
+    rejected = "rejected"
 
 
 @app.command()
-def findings(status: str = typer.Option(None, help="new | confirmed | dismissed")) -> None:
+def findings(status: FindingStatus = typer.Option(None, help="Only findings with this status")) -> None:
     """List findings."""
-    for f in _store().list_findings(status):
+    for f in _store().list_findings(status.value if status else None):
         typer.echo(f"#{f.id} [{f.status}] {f.advisory_id} {f.target}:{f.path}:{f.start_line}")
 
 
 @app.command()
-def triage(finding_id: int, status: str = typer.Argument(..., help="confirmed | dismissed | new")) -> None:
+def triage(finding_id: int, status: FindingStatus = typer.Argument(..., help="New triage status")) -> None:
     """Mark a finding as confirmed / dismissed."""
+    status = status.value
     if not _store().set_finding_status(finding_id, status):
         typer.secho("finding not found", fg="red")
         raise typer.Exit(1)
@@ -222,8 +312,14 @@ def watch(ecosystem: list[str] = typer.Option(["PyPI", "npm"], help="Ecosystems 
           interval: int = typer.Option(0, help="Seconds between polls; 0 = run once"),
           limit: int = typer.Option(20, help="Max advisories per ecosystem per poll")) -> None:
     """Follow new OSV advisories: generate rules and scan your targets automatically."""
+    from .config import SUPPORTED_ECOSYSTEMS
     from .watch import load_targets, poll_once
 
+    canonical = {e.lower(): e for e in SUPPORTED_ECOSYSTEMS}
+    unknown = [e for e in ecosystem if e.lower() not in canonical]
+    if unknown:
+        raise typer.BadParameter(f"unsupported ecosystem(s) {unknown}; choose from {list(SUPPORTED_ECOSYSTEMS)}")
+    ecosystem = [canonical[e.lower()] for e in ecosystem]
     settings, store, llm = get_settings(), _store(), _llm()
     target_list = load_targets(targets)
     while True:
@@ -244,7 +340,8 @@ def watch(ecosystem: list[str] = typer.Option(["PyPI", "npm"], help="Ecosystems 
 def bench(seeds: Path = typer.Argument(..., help="File with one advisory id per line ('#' comments ok)")) -> None:
     """Measure rule yield, repair gain and token cost over a list of advisories."""
     from .llm import LLMError
-    from .pipeline import hunt as do_hunt, ingest as do_ingest
+    from .pipeline import hunt as do_hunt
+    from .pipeline import ingest as do_ingest
     from .semgrep import SemgrepError
     from .watch import load_targets
 
@@ -252,14 +349,18 @@ def bench(seeds: Path = typer.Argument(..., help="File with one advisory id per 
     ids = [line.split()[0] for line in load_targets(seeds)]  # allow trailing "# comment"
     validated = repaired = attempted = 0
     for vid in ids:
-        adv = do_ingest(vid, store, settings)
+        try:
+            adv = do_ingest(vid, store, settings)
+        except (httpx.HTTPError, ValueError) as e:
+            typer.secho(f"{vid:<24} could not fetch: {e}", fg="red")
+            continue
         if not adv or not adv.fix_commits:
             typer.echo(f"{vid:<24} skipped (no fix commit)")
             continue
         attempted += 1
         try:
             rules_ = do_hunt(adv, store, settings, llm)
-        except (LLMError, SemgrepError, httpx.HTTPError) as e:
+        except (LLMError, SemgrepError, httpx.HTTPError, ValueError) as e:
             typer.secho(f"{vid:<24} error: {e}", fg="red")
             continue
         ok = [r for r in rules_ if r.status == "validated"]
@@ -269,17 +370,25 @@ def bench(seeds: Path = typer.Argument(..., help="File with one advisory id per 
         typer.echo(f"{vid:<24} {status}")
     if attempted:
         typer.echo(f"\nyield: {validated}/{attempted} ({validated / attempted:.0%})   "
-                   f"needed repair: {repaired}   tokens: {llm.input_tokens} in / {llm.output_tokens} out")
+                   f"needed repair: {repaired}   {_token_line(llm)}")
 
 
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Start the triage dashboard."""
-    import uvicorn
+    """Start the triage dashboard (local use; it has no login)."""
+    try:
+        import uvicorn
 
-    from .web.app import create_app
-
-    uvicorn.run(create_app(), host=host, port=port)
+        from .web.app import create_app
+    except ImportError:
+        typer.secho("The dashboard needs the web extra: pip install 'aftershock[web]'", fg="red")
+        raise typer.Exit(1)
+    allowed = None  # localhost names only (blocks DNS rebinding)
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        typer.secho(f"warning: serving on {host} exposes findings to your network; the dashboard has no login",
+                    fg="yellow")
+        allowed = ["*"]
+    uvicorn.run(create_app(allowed_hosts=allowed), host=host, port=port)
 
 
 if __name__ == "__main__":

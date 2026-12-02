@@ -11,11 +11,11 @@ import yaml
 pytest.importorskip("fastapi")
 pytest.importorskip("jinja2")
 
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
-from aftershock.db import Store  # noqa: E402
-from aftershock.models import Advisory, Finding, FixCommit, Rule, ValidationResult  # noqa: E402
-from aftershock.web.app import create_app  # noqa: E402
+from aftershock.db import Store
+from aftershock.models import Advisory, Finding, FixCommit, Rule, ValidationResult
+from aftershock.web.app import create_app
 
 ADV_ID = "GHSA-xc3p-ff3m-f46v"
 SHA = "67c4b2cc98ae87cf1fa7df4f97fd81b40c79b895"
@@ -76,7 +76,7 @@ def db(tmp_path: Path) -> dict:
 
 @pytest.fixture()
 def client(db: dict) -> TestClient:
-    return TestClient(create_app(db["path"]))
+    return TestClient(create_app(db["path"]), base_url="http://127.0.0.1")
 
 
 def test_overview(client: TestClient):
@@ -167,7 +167,7 @@ def test_set_finding_status_referer_fallback(client: TestClient, db: dict):
     r = client.post(
         f"/findings/{db['finding_id']}/status",
         data={"status": "confirmed"},
-        headers={"referer": "http://testserver/findings?status=confirmed"},
+        headers={"referer": "http://127.0.0.1/findings?status=confirmed"},
         follow_redirects=False,
     )
     assert r.status_code == 303
@@ -211,8 +211,28 @@ def test_export_sarif(client: TestClient, db: dict):
 
 
 def test_empty_db(tmp_path: Path):
-    c = TestClient(create_app(tmp_path / "empty.db"))
+    c = TestClient(create_app(tmp_path / "empty.db"), base_url="http://127.0.0.1")
     for url in ("/", "/advisories", "/rules", "/findings"):
         assert c.get(url).status_code == 200
     assert yaml.safe_load(c.get("/export/rules.yaml").text) == {"rules": []}
     assert json.loads(c.get("/export/findings.sarif").text)["runs"][0]["results"] == []
+
+
+def test_cross_site_post_is_refused(client: TestClient, db: dict):
+    url = f"/findings/{db['finding_id']}/status"
+    for headers in ({"origin": "https://evil.example"}, {"referer": "https://evil.example/x"}, {"origin": "null"}):
+        r = client.post(url, data={"status": "dismissed"}, headers=headers, follow_redirects=False)
+        assert r.status_code == 403
+    store = Store(db["path"])
+    try:
+        assert store.list_findings()[0].status == "new"
+    finally:
+        store.close()
+    same = client.post(url, data={"status": "confirmed"}, headers={"origin": "http://127.0.0.1"},
+                       follow_redirects=False)
+    assert same.status_code == 303
+
+
+def test_dns_rebinding_host_is_refused(db: dict):
+    rebind = TestClient(create_app(db["path"]), base_url="http://attacker-rebind.example")
+    assert rebind.get("/findings").status_code == 400

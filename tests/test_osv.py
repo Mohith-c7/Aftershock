@@ -1,6 +1,4 @@
-import io
 import json
-import zipfile
 from pathlib import Path
 
 import httpx
@@ -38,7 +36,8 @@ def test_extract_normalizes_and_handles_suffixes():
         "id": "X",
         "references": [
             {"type": "FIX", "url": "https://github.com/Owner/Repo.git/commit/ABCDEF1.patch"},
-            {"type": "WEB", "url": "https://github.com/owner/repo/commit/abcdef1234#diff-1"},
+            {"type": "WEB", "url": "https://github.com/owner/repo/commit/"
+                                   "abcdef1234567890abcdef1234567890abcdef12#diff-1"},
             {"type": "WEB", "url": "https://github.com/owner/repo/pull/12"},
             {"type": "WEB", "url": "https://gitlab.com/o/r/commit/abcdef1234"},
         ],
@@ -50,7 +49,8 @@ def test_extract_normalizes_and_handles_suffixes():
     }
     commits = osv.extract_fix_commits(record)
     assert [(c.owner, c.repo, c.sha) for c in commits] == [
-        ("owner", "repo", "abcdef1234"),  # longer sha replaces the 7-char prefix
+        # the full 40-hex sha replaces its 7-char abbreviation (audit #26)
+        ("owner", "repo", "abcdef1234567890abcdef1234567890abcdef12"),
         ("other", "lib", "1234567890"),
     ]
 
@@ -127,16 +127,13 @@ def test_modified_since():
     assert len(osv.modified_since("PyPI", None, client)) == 3
 
 
-def test_iter_dump_skips_mal_and_withdrawn(tmp_path):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("GHSA-a.json", json.dumps({"id": "GHSA-a"}))
-        zf.writestr("MAL-2026-1.json", json.dumps({"id": "MAL-2026-1"}))
-        zf.writestr("GHSA-w.json", json.dumps({"id": "GHSA-w", "withdrawn": "2024-01-01T00:00:00Z"}))
-    dest = tmp_path / "osv" / "PyPI-all.zip"
-    dest.parent.mkdir()
-    dest.write_bytes(buf.getvalue())  # pre-cached: no download
-    assert [r["id"] for r in osv.iter_dump("PyPI", tmp_path)] == ["GHSA-a"]
+def test_modified_since_compares_timestamps_not_strings():
+    # "...05.5Z" is newer than "...05Z" but sorts before it as a string.
+    csv = "2026-11-23T00:00:05.5Z,GHSA-new\n2026-11-23T00:00:05Z,GHSA-old\n"
+    client = _mock_client(lambda req: httpx.Response(200, text=csv))
+    assert osv.modified_since("PyPI", "2026-11-23T00:00:05Z", client) == [
+        ("2026-11-23T00:00:05.5Z", "GHSA-new")]
+    assert osv.ts_key("2026-11-23T00:00:05.5Z") > osv.ts_key("2026-11-23T00:00:05Z")
 
 
 @pytest.mark.network

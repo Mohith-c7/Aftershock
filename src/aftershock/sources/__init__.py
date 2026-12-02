@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Iterator
@@ -15,12 +16,41 @@ from aftershock.models import FixCommit
 TIMEOUT = 30.0
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 
-# github.com/{owner}/{repo}/commit/{sha}; ".patch" / "#..." suffixes fall outside the hex group.
+log = logging.getLogger(__name__)
+
+# A GitHub fix-commit URL. The host is anchored (no "notgithub.com", no "github.com.evil.example"):
+#   https://github.com/o/r/commit/<sha>   .../commits/<sha>   .../pull/12/commits/<sha>
+#   https://api.github.com/repos/o/r/commits/<sha>
+# then optional ".patch"/".diff", a trailing "/", and "?query" or "#anchor"; nothing else.
 COMMIT_URL_RE = re.compile(
-    r"github\.com/([^/\s]+)/([^/\s]+)/commit/([0-9a-f]{7,40})(?![0-9a-z])", re.IGNORECASE
+    r"^(?:https?://)?(?:"
+    r"(?:www\.)?github\.com/(?P<owner>[^/\s?#]+)/(?P<repo>[^/\s?#]+)/(?:commits?|pull/\d+/commits)/"
+    r"|api\.github\.com/repos/(?P<api_owner>[^/\s?#]+)/(?P<api_repo>[^/\s?#]+)/commits/"
+    r")(?P<sha>[0-9a-f]{7,40})(?:\.(?:patch|diff))?/?(?:[?#]\S*)?$",
+    re.IGNORECASE,
 )
-# A GitHub repo URL as used in OSV GIT ranges: https://github.com/o/r(.git)
-REPO_URL_RE = re.compile(r"github\.com[/:]([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$", re.IGNORECASE)
+# References that look like a fix link but that we cannot use (compare ranges, GitLab, Bitbucket,
+# self-hosted forges, malformed GitHub links). They are logged so dropped refs stay visible.
+_FIXLIKE_RE = re.compile(r"/(?:-/)?commits?/|/compare/|/pull-requests?/\d+/commits?/", re.IGNORECASE)
+# A GitHub repo URL as used in OSV GIT ranges: https://github.com/o/r(.git), git@github.com:o/r
+REPO_URL_RE = re.compile(
+    r"^(?:(?:https?|git|ssh)://(?:git@)?|git@)?(?:www\.)?github\.com[/:]"
+    r"([^/\s?#]+)/([^/\s#?]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_MIN_ABBREV = 7
+
+
+def parse_commit_url(url: str) -> tuple[str, str, str] | None:
+    """(owner, repo, sha) of a GitHub fix-commit URL, normalized; None if it is not one."""
+    m = COMMIT_URL_RE.match((url or "").strip())
+    if not m:
+        return None
+    owner = m.group("owner") or m.group("api_owner")
+    repo = m.group("repo") or m.group("api_repo")
+    owner, repo = normalize_repo(owner, repo)
+    return owner, repo, m.group("sha").lower()
 
 
 def make_client(headers: dict[str, str] | None = None) -> httpx.Client:
@@ -63,32 +93,58 @@ def get(client: httpx.Client, url: str, **kwargs) -> httpx.Response:
 def normalize_repo(owner: str, repo: str) -> tuple[str, str]:
     """Lowercase owner/repo and strip a trailing '.git'."""
     repo = repo.lower()
-    if repo.endswith(".git"):
-        repo = repo[:-4]
+    repo = repo.removesuffix(".git")
     return owner.lower(), repo
 
 
 def commits_from_urls(urls: list[str], source: str) -> list[FixCommit]:
-    """Every GitHub commit URL in `urls`, as FixCommits (deduped)."""
+    """Every GitHub commit URL in `urls`, as FixCommits (deduped).
+
+    Links that look like fixes but are not usable GitHub commit URLs (compare ranges, GitLab,
+    Bitbucket, look-alike hosts) are skipped and logged.
+    """
     out = []
     for url in urls:
-        for owner, repo, sha in COMMIT_URL_RE.findall(url or ""):
-            owner, repo = normalize_repo(owner, repo)
-            out.append(FixCommit(owner, repo, sha.lower(), source))
+        parsed = parse_commit_url(url)
+        if parsed:
+            out.append(FixCommit(*parsed, source))
+        elif url and _FIXLIKE_RE.search(url):
+            log.info("ignoring reference that looks like a fix link but is not a GitHub commit: %s", url)
     return dedupe_commits(out)
 
 
+def _is_abbrev_of(short: str, full: str) -> bool:
+    """True if `short` is a plausible abbreviation of the full 40-hex sha `full`."""
+    return (
+        len(short) >= _MIN_ABBREV
+        and len(short) < len(full)
+        and _FULL_SHA_RE.fullmatch(full) is not None
+        and full.startswith(short)
+    )
+
+
 def dedupe_commits(commits: list[FixCommit]) -> list[FixCommit]:
-    """Drop duplicates by (owner, repo, sha prefix); keeps the longest sha, first-seen order."""
-    out: list[FixCommit] = []
+    """Drop duplicate commits per (owner, repo), first-seen order and source.
+
+    An abbreviated sha (>= 7 chars) is merged into the full 40-hex sha it abbreviates, and the
+    full sha is kept. Two different shas where one merely prefixes the other (e.g. 'abcdef1' and
+    'abcdef1999999') are both kept, and so is an abbreviation that matches several full shas.
+    """
+    full: dict[tuple[str, str], set[str]] = {}
     for c in commits:
-        for i, seen in enumerate(out):
-            if (seen.owner, seen.repo) != (c.owner, c.repo):
-                continue
-            if seen.sha.startswith(c.sha) or c.sha.startswith(seen.sha):
-                if len(c.sha) > len(seen.sha):
-                    out[i] = FixCommit(c.owner, c.repo, c.sha, seen.source)
-                break
-        else:
-            out.append(c)
-    return out
+        sha = c.sha.lower()
+        if _FULL_SHA_RE.fullmatch(sha):
+            full.setdefault((c.owner, c.repo), set()).add(sha)
+
+    def canonical(c: FixCommit) -> str:
+        sha = c.sha.lower()
+        matches = [f for f in full.get((c.owner, c.repo), ()) if _is_abbrev_of(sha, f)]
+        return matches[0] if len(matches) == 1 else sha
+
+    out: dict[tuple[str, str, str], FixCommit] = {}
+    for c in commits:
+        sha = canonical(c)
+        key = (c.owner, c.repo, sha)
+        if key not in out:
+            out[key] = c if c.sha == sha else FixCommit(c.owner, c.repo, sha, c.source)
+    return list(out.values())

@@ -43,7 +43,7 @@ def poll_once(store: Store, settings: Settings, llm: LLM, ecosystems: list[str],
         if since is None:
             # First run: only remember where we are; do not back-fill the whole history.
             if entries:
-                store.set_kv(key, max(ts for ts, _ in entries))
+                store.set_kv(key, max((ts for ts, _ in entries), key=osv.ts_key))
             log.info("%s: watcher initialised; new advisories will be processed from now on", eco)
             continue
         for ts, batch in _batches(entries, limit):
@@ -64,7 +64,7 @@ def _batches(entries: list[tuple[str, str]], limit: int) -> list[tuple[str, list
     """Group entries by timestamp (oldest first) and stop at ~`limit` ids, never splitting a
     timestamp group - the cursor is a timestamp, so a split group would lose its other ids."""
     groups: dict[str, list[str]] = {}
-    for ts, vuln_id in sorted(entries):
+    for ts, vuln_id in sorted(entries, key=lambda e: (osv.ts_key(e[0]), e[1])):
         groups.setdefault(ts, []).append(vuln_id)
     out, count = [], 0
     for ts, ids in groups.items():
@@ -97,7 +97,8 @@ def _process(vuln_id: str, store: Store, settings: Settings, llm: LLM, targets: 
     for target in targets if validated else []:
         try:
             path, label = resolve_target(target, settings.cache_dir)
-            report.new_findings += [f for f in scan_path(path, label, validated, store) if f.id]
+            found = scan_path(path, label, validated, store, exclude=[settings.data_dir])
+            report.new_findings += [f for f in found if f.id]
         except Exception as e:  # one bad target must not stop the watcher
             log.warning("scan of %s failed: %s", target, e)
 

@@ -3,7 +3,13 @@ import shutil
 
 import pytest
 
-from aftershock.semgrep import SemgrepError, check_rule, rule_ids, run_semgrep, run_semgrep_detailed
+from aftershock.semgrep import (
+    SemgrepError,
+    check_rule,
+    rule_ids,
+    run_semgrep,
+    run_semgrep_detailed,
+)
 
 HAVE_SEMGREP = bool(os.environ.get("AFTERSHOCK_SEMGREP") or shutil.which("semgrep"))
 needs_semgrep = pytest.mark.skipif(not HAVE_SEMGREP, reason="semgrep not installed")

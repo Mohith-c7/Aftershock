@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -24,11 +25,15 @@ class SemgrepError(Exception):
     """Semgrep is missing, crashed, or rejected the rule."""
 
 
+class SemgrepNotInstalled(SemgrepError):
+    """The semgrep executable cannot be found or started: an environment problem, never a rule error."""
+
+
 def semgrep_binary() -> str:
     """Path to the semgrep executable (env AFTERSHOCK_SEMGREP, else PATH)."""
     found = os.environ.get("AFTERSHOCK_SEMGREP") or shutil.which("semgrep")
     if not found:
-        raise SemgrepError(
+        raise SemgrepNotInstalled(
             "semgrep not found. Install it (`pipx install semgrep` or `pip install semgrep`) "
             "or set AFTERSHOCK_SEMGREP to the semgrep executable."
         )
@@ -117,9 +122,13 @@ def rule_ids(rule_yaml: str) -> list[str]:
         return []
 
 
+_SECRET_ENV = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", re.IGNORECASE)
+
+
 def _env() -> dict[str, str]:
-    """Subprocess environment forcing UTF-8 I/O (needed on Windows)."""
-    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    """Subprocess environment: no API keys / tokens (Semgrep needs none of them), UTF-8 I/O."""
+    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k)}
+    return {**env, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "SEMGREP_SEND_METRICS": "off"}
 
 
 def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
@@ -137,7 +146,7 @@ def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
     except subprocess.TimeoutExpired as exc:
         raise SemgrepError(f"semgrep timed out after {timeout}s") from exc
     except OSError as exc:
-        raise SemgrepError(f"could not start semgrep: {exc}") from exc
+        raise SemgrepNotInstalled(f"could not start semgrep: {exc}") from exc
 
 
 def _load_json(stdout: str) -> dict | None:
@@ -265,7 +274,7 @@ def _target_errors(errors: list[dict], rule_path: Path) -> list[TargetError]:
 
 
 def run_semgrep_detailed(
-    rule_yaml: str, targets: list[Path], timeout: int = 300
+    rule_yaml: str, targets: list[Path], timeout: int = 300, exclude: list[str] | None = None
 ) -> tuple[list[SemgrepMatch], list[TargetError]]:
     """Run a rule on target files/dirs; return (matches, per-target parse errors).
 
@@ -277,7 +286,8 @@ def run_semgrep_detailed(
         return [], []
     path = _write_temp_rule(rule_yaml)
     try:
-        args = ["--config", str(path), *COMMON_ARGS, "--no-git-ignore", *map(str, targets)]
+        excl = [a for p in exclude or [] for a in ("--exclude", p)]
+        args = ["--config", str(path), *COMMON_ARGS, "--no-git-ignore", *excl, "--", *map(str, targets)]
         proc = _run(args, timeout=timeout)
     finally:
         path.unlink(missing_ok=True)
@@ -294,11 +304,12 @@ def run_semgrep_detailed(
     return matches, _target_errors(all_errors, path)
 
 
-def run_semgrep(rule_yaml: str, targets: list[Path], timeout: int = 300) -> list[SemgrepMatch]:
+def run_semgrep(rule_yaml: str, targets: list[Path], timeout: int = 300,
+                exclude: list[str] | None = None) -> list[SemgrepMatch]:
     """Run a rule on target files/dirs and return its matches.
 
     Raises SemgrepError if the rule is rejected or semgrep fails. Rule ids are
     returned as written in the YAML (semgrep's config-path prefix is stripped).
     Target parse errors are ignored here; use run_semgrep_detailed to see them.
     """
-    return run_semgrep_detailed(rule_yaml, targets, timeout)[0]
+    return run_semgrep_detailed(rule_yaml, targets, timeout, exclude)[0]

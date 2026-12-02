@@ -58,7 +58,7 @@ OSV dump    ─►  merge aliases, extract fix SHAs     .patch + raw     │  dr
 | `scan.py` | Scan local dirs / cloned repos with validated rules → findings |
 | `export.py` | Rule-pack export (Semgrep YAML with advisory metadata) and SARIF 2.1.0 |
 | `watch.py` | Poll OSV `modified_id.csv`; new PyPI/npm advisories → hunt pipeline |
-| `cli.py` | `aftershock ingest | hunt | validate | scan | export | watch | serve` |
+| `cli.py` | `aftershock ingest | hunt | add-rule | rules | show-rule | scan | findings | triage | export | watch | bench | serve` |
 | `web/` | Minimal triage dashboard (list findings, confirm / dismiss) |
 
 ### Scope (v1)
@@ -86,7 +86,7 @@ Parallelisation: after Phase 0 contracts exist, independent modules are built by
 - **No GitHub API quota needed**: `github.com/{o}/{r}/commit/{sha}.patch` + `raw.githubusercontent.com/{o}/{r}/{sha}~1/{path}`.
   API (with token) only as a fallback.
 - **Only validated rules are ever used for scanning.** Unvalidated drafts are stored but never exported.
-- **LLM is replaceable and optional**: you can also hand-write a rule and run `validate`/`scan` without any API key.
+- **LLM is replaceable and optional**: you can also hand-write a rule and run `add-rule`/`scan` without any API key.
 - **Model**: `claude-opus-5-5` (overridable via `AFTERSHOCK_MODEL`).
 
 ## 6. Metrics

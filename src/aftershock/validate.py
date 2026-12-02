@@ -17,7 +17,13 @@ import tokenize
 from pathlib import Path, PurePosixPath
 
 from .models import FileChange, ValidationResult
-from .semgrep import SemgrepError, TargetError, check_rule, run_semgrep_detailed
+from .semgrep import (
+    SemgrepError,
+    SemgrepNotInstalled,
+    TargetError,
+    check_rule,
+    run_semgrep_detailed,
+)
 
 PREFIX = "ph_v"
 KEEP_NAMES = {"self", "cls"}
@@ -555,7 +561,7 @@ def validate_rule(rule_yaml: str, files: list[FileChange]) -> ValidationResult:
     except _ParseFailure as exc:
         return ValidationResult(True, target_error=str(exc))
     except SemgrepError as exc:
-        if "not found" in str(exc):
+        if isinstance(exc, SemgrepNotInstalled):
             raise
         return ValidationResult(syntax_ok=False, error=str(exc))
 

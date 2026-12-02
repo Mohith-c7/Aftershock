@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
+import logging
 import re
-import zipfile
-from collections.abc import Iterator
-from pathlib import Path
+from datetime import UTC, datetime
 
 import httpx
 
@@ -23,6 +21,8 @@ from aftershock.sources import (
 API_URL = "https://api.osv.dev/v1/vulns/{id}"
 BUCKET_URL = "https://osv-vulnerabilities.storage.googleapis.com/{eco}/{name}"
 
+log = logging.getLogger(__name__)
+
 
 def _skip_id(vuln_id: str) -> bool:
     """Malicious-package reports (MAL-*) have no fix commits; we never process them."""
@@ -35,16 +35,26 @@ def _skip_id(vuln_id: str) -> bool:
 _HEX_SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
+def _affected(record: dict) -> list[dict]:
+    """Every `affected[]` entry (multi-package advisories have several); non-dicts dropped."""
+    return [a for a in record.get("affected") or [] if isinstance(a, dict)]
+
+
 def extract_fix_commits(record: dict) -> list[FixCommit]:
-    """GitHub fix commits from all reference URLs (any type) plus GIT-range `fixed` SHAs."""
+    """GitHub fix commits from all reference URLs (any type) plus GIT-range `fixed` SHAs.
+
+    GIT ranges are read from every `affected[]` entry, not just the first package.
+    """
     urls = [r.get("url", "") for r in record.get("references") or []]
     commits = commits_from_urls(urls, source="osv")
-    for affected in record.get("affected") or []:
+    for affected in _affected(record):
         for rng in affected.get("ranges") or []:
             if rng.get("type") != "GIT":
                 continue
             m = REPO_URL_RE.search(rng.get("repo") or "")
             if not m:
+                log.info("%s: ignoring GIT range on a non-GitHub repo: %s",
+                         record.get("id", "?"), rng.get("repo"))
                 continue
             owner, repo = normalize_repo(*m.groups())
             for event in rng.get("events") or []:
@@ -66,8 +76,9 @@ def _severity(record: dict) -> str:
 
 def parse_record(record: dict) -> Advisory:
     """Turn one raw OSV record into an Advisory (not yet merged with its aliases)."""
-    affected = (record.get("affected") or [{}])[0]
-    pkg = affected.get("package") or {}
+    # Advisory has one package/ecosystem: the first affected entry that names one. Fix commits
+    # still come from all affected entries (see extract_fix_commits).
+    pkg = next((a["package"] for a in _affected(record) if isinstance(a.get("package"), dict)), {})
     db = record.get("database_specific") or {}
     return Advisory(
         id=record["id"],
@@ -150,34 +161,19 @@ def fetch_advisory(
     return merge_advisories(advs)
 
 
-# --- bulk dumps ----------------------------------------------------------------------------
+# --- watcher feed --------------------------------------------------------------------------
 
 
-def _download(url: str, dest: Path) -> None:
-    """Stream a (large) file to disk atomically."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    with client_scope(None) as c, c.stream("GET", url, timeout=300.0) as resp:
-        resp.raise_for_status()
-        with tmp.open("wb") as fh:
-            for chunk in resp.iter_bytes(1 << 20):
-                fh.write(chunk)
-    tmp.replace(dest)
-
-
-def iter_dump(ecosystem: str, cache_dir: Path, refresh: bool = False) -> Iterator[dict]:
-    """Yield every record of an ecosystem's all.zip (cached), skipping MAL-* and withdrawn."""
-    path = Path(cache_dir) / "osv" / f"{ecosystem}-all.zip"
-    if refresh or not path.exists():
-        _download(BUCKET_URL.format(eco=ecosystem, name="all.zip"), path)
-    with zipfile.ZipFile(path) as zf:
-        for name in zf.namelist():
-            if not name.endswith(".json") or _skip_id(Path(name).name):
-                continue
-            record = json.loads(zf.read(name))
-            if record.get("withdrawn") or _skip_id(record.get("id", "")):
-                continue
-            yield record
+def ts_key(ts: str):
+    """Sort/compare key for OSV timestamps. Plain string comparison breaks when fractional
+    seconds differ in length ("...05Z" sorts after "...05.5Z"), so parse when possible."""
+    try:
+        dt = datetime.fromisoformat(ts.strip())  # 3.11+ accepts "Z"
+    except ValueError:
+        return (1, ts)  # unparseable: keep a deterministic order after real timestamps
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return (0, dt.astimezone(UTC).isoformat())
 
 
 def modified_since(
@@ -192,7 +188,7 @@ def modified_since(
             ts, _, vuln_id = line.strip().partition(",")
             if not vuln_id:
                 continue
-            if since is not None and ts <= since:
+            if since is not None and ts_key(ts) <= ts_key(since):
                 break  # file is sorted newest first
             if _skip_id(vuln_id):
                 continue

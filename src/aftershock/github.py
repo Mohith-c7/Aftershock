@@ -6,8 +6,10 @@ is only used as a fallback, and only when a token is given. Everything is cached
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
+from email.header import decode_header, make_header
 from pathlib import Path
 from urllib.parse import quote
 
@@ -22,6 +24,24 @@ RAW_URL = "https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
 API_COMMIT_URL = "https://api.github.com/repos/{owner}/{repo}/commits/{sha}"
 API_CONTENTS_URL = "https://api.github.com/repos/{owner}/{repo}/contents/{path}"
 
+log = logging.getLogger(__name__)
+
+MAX_PATCH_BYTES = 10_000_000  # a fix commit's .patch; anything bigger is a vendoring/refactor dump
+MAX_FILE_BYTES = 2_000_000    # one source file (minified bundles and generated code are skipped)
+MAX_FILES = 40                # supported-language files fetched per commit
+
+
+class TooLarge(ValueError):
+    """A download exceeded Aftershock's size limits."""
+
+
+def _check_size(resp: httpx.Response, limit: int, what: str) -> None:
+    declared = resp.headers.get("content-length", "")
+    size = int(declared) if declared.isdigit() else len(resp.content)
+    if size > limit:
+        raise TooLarge(f"{what} is {size} bytes (limit {limit})")
+
+
 _PATCH_PREFIX_RE = re.compile(r"^\[PATCH[^\]]*\]\s*")
 _MBOX_FROM_RE = re.compile(r"^From [0-9a-f]{40} ")
 # format-patch signature "-- \n2.39.0" (a version line can never be a diff line, so this is safe)
@@ -30,6 +50,69 @@ _UNSAFE_CHARS_RE = re.compile(r'[<>:"|?*\\\x00-\x1f]')
 
 
 # --- .patch parsing ------------------------------------------------------------------------
+
+
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+_OCTAL_RE = re.compile(r"[0-7]{3}")
+
+
+def _take_cquoted(s: str) -> tuple[str, str] | None:
+    """Parse a git C-quoted string at the start of `s`: (unquoted value, rest after the quote).
+
+    Octal escapes are raw bytes (UTF-8 for non-ASCII paths). None if `s` does not start with a
+    valid quoted string. Paths are attacker-controlled: cache paths still go through `_safe_rel`.
+    """
+    if not s.startswith('"'):
+        return None
+    out = bytearray()
+    i = 1
+    while i < len(s):
+        ch = s[i]
+        if ch == '"':
+            return out.decode("utf-8", errors="replace"), s[i + 1:]
+        if ch != "\\":
+            out += ch.encode("utf-8")
+            i += 1
+        elif s[i + 1:i + 2] in _C_ESCAPES:
+            out.append(_C_ESCAPES[s[i + 1]])
+            i += 2
+        elif _OCTAL_RE.fullmatch(s[i + 1:i + 4]):
+            out.append(int(s[i + 1:i + 4], 8) & 0xFF)
+            i += 4
+        else:
+            return None  # unknown escape or dangling backslash
+    return None  # no closing quote
+
+
+def _unquote_path(s: str) -> str:
+    """A path as git prints it, C-quoted ("a/caf\\303\\251.py") or plain; returns the real path."""
+    parsed = _take_cquoted(s)
+    return parsed[0] if parsed is not None and parsed[1] == "" else s
+
+
+def _header_paths(header_line: str) -> tuple[str, str]:
+    """(a-path, b-path) of 'diff --git a/x b/y'; either side may be C-quoted. "" if unparsable."""
+    rest = header_line[len("diff --git "):]
+    first = _take_cquoted(rest)
+    if first is not None:  # "a/..." then a quoted or plain b-path
+        a, b = first[0], _unquote_path(first[1].lstrip(" "))
+    elif rest.endswith('"') and rest.rfind(' "b/') >= 0:  # plain a-path, quoted b-path
+        idx = rest.rfind(' "b/')
+        a, b = rest[:idx], _unquote_path(rest[idx + 1:])
+    else:
+        m = re.match(r"(a/.*) (b/.*)$", rest)
+        a, b = (m.group(1), m.group(2)) if m else ("", "")
+    return (a[2:] if a.startswith("a/") else ""), (b[2:] if b.startswith("b/") else "")
+
+
+def _decode_subject(subject: str) -> str:
+    """Decode RFC 2047 encoded-words (=?UTF-8?q?...?=) that format-patch uses for non-ASCII."""
+    if "=?" not in subject:
+        return subject
+    try:
+        return str(make_header(decode_header(subject)))
+    except (ValueError, LookupError, UnicodeError):
+        return subject
 
 
 @dataclass
@@ -62,16 +145,14 @@ def _commit_message(lines: list[str]) -> str:
             if line == "---" or line.startswith("diff --git "):
                 break
             body.append(line)
-    title = _PATCH_PREFIX_RE.sub("", " ".join(subject).strip())
+    title = _PATCH_PREFIX_RE.sub("", _decode_subject(" ".join(subject).strip()).strip())
     text = "\n".join(body).strip()
     return f"{title}\n\n{text}" if text else title
 
 
 def _file_meta(block: str) -> _FileMeta:
     """Paths and status of one 'diff --git' block (only header lines before the first hunk)."""
-    header_line = block.split("\n", 1)[0]
-    m = re.match(r"diff --git a/(.*) b/(.*)$", header_line)
-    a_path, b_path = (m.group(1), m.group(2)) if m else ("", "")
+    a_path, b_path = _header_paths(block.split("\n", 1)[0])
     minus = plus = rename_from = rename_to = None
     added = deleted = binary = has_hunks = False
     for line in block.split("\n")[1:]:
@@ -83,13 +164,13 @@ def _file_meta(block: str) -> _FileMeta:
         elif line.startswith("deleted file mode"):
             deleted = True
         elif line.startswith("rename from "):
-            rename_from = line[len("rename from "):]
+            rename_from = _unquote_path(line[len("rename from "):])
         elif line.startswith("rename to "):
-            rename_to = line[len("rename to "):]
+            rename_to = _unquote_path(line[len("rename to "):])
         elif line.startswith("--- "):
-            minus = line[4:].strip()
+            minus = _unquote_path(line[4:].strip())
         elif line.startswith("+++ "):
-            plus = line[4:].strip()
+            plus = _unquote_path(line[4:].strip())
         elif line.startswith("Binary files ") or line.startswith("GIT binary patch"):
             binary = True
     if minus == "/dev/null":
@@ -195,6 +276,7 @@ def fetch_file(
         miss.touch()
         return None
     resp.raise_for_status()
+    _check_size(resp, MAX_FILE_BYTES, f"{owner}/{repo}@{ref}:{path}")
     hit.parent.mkdir(parents=True, exist_ok=True)
     hit.write_bytes(resp.content)
     return resp.content.decode("utf-8", errors="replace")
@@ -217,6 +299,7 @@ def fetch_patch(
     if not ok:
         resp.raise_for_status()
         raise ValueError(f"{commit.url}.patch did not return a patch")
+    _check_size(resp, MAX_PATCH_BYTES, f"{commit.url}.patch")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(resp.content)
     return resp.content.decode("utf-8", errors="replace")
@@ -233,12 +316,20 @@ def fetch_commit_diff(
             language = language_for(meta.path)
             if language is None:
                 continue
+            if len(changes) >= MAX_FILES:
+                log.warning("%s: more than %d source files changed; ignoring the rest",
+                            commit.url, MAX_FILES)
+                break
             args = (commit.owner, commit.repo)
-            before = None if meta.added else fetch_file(
-                *args, f"{commit.sha}~1", meta.old_path, cache_dir, c, token
-            )
-            after = None if meta.deleted else fetch_file(
-                *args, commit.sha, meta.path, cache_dir, c, token
-            )
+            try:
+                before = None if meta.added else fetch_file(
+                    *args, f"{commit.sha}~1", meta.old_path, cache_dir, c, token
+                )
+                after = None if meta.deleted else fetch_file(
+                    *args, commit.sha, meta.path, cache_dir, c, token
+                )
+            except TooLarge as e:
+                log.warning("skipping %s: %s", meta.path, e)
+                continue
             changes.append(FileChange(meta.path, language, before, after, block))
     return CommitDiff(commit=commit, message=message, files=changes)

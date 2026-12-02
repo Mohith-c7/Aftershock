@@ -63,6 +63,21 @@ ergonomics**, and **missed fix-commit URL shapes**.
 
 ## P2 — ingest, scan, CLI
 
+> **Status: all 11 fixed** (tests in `tests/test_ingest_p2.py`, `tests/test_p2_p3.py`, `tests/test_web.py`):
+> 16 commit URLs anchored to github.com; `/pull/N/commits/<sha>` and `/commits/<sha>` accepted;
+> ignored references logged (GitLab/Bitbucket fixes stay on the roadmap) · 17 exact id first, then
+> exact id/alias comparison (no `LIKE` wildcards) · 18 exit 1 when a target fails, `--fail-on-findings`
+> exits 2 · 19 the data dir is always excluded from scans and now defaults to `~/.aftershock` ·
+> 20 repos fetched with `init` + `fetch --depth 1 <ref>`, so tags, branches and SHAs work; git's own
+> error is shown; refs validated · 21 up to 5 fix commits tried; `add-rule --commit` · 22 single-file
+> targets keep their file name; multi-target SARIF puts the target in the fingerprint and
+> `properties` · 23 watcher timestamps compared as datetimes · 24 a path-looking target must exist ·
+> 25 Enums for statuses, `exists=True` files, ecosystem check, clean errors in every command ·
+> 26 C-quoted patch paths unquoted, first affected entry with a package used, SHA dedupe only for
+> true abbreviations. Verified live: `scan corydolphin/flask-cors@3.0.8 --fail-on-findings` exits 2,
+> `@3.0.9` and `@<fix sha>` report nothing, a missing ref and a mistyped path exit 1 with git's /
+> the OS's message.
+
 | # | Finding | Evidence | Fix |
 |---|---|---|---|
 | 16 | Fix-commit regex misses `/pull/N/commits/<sha>` (very common in GHSA), `/commits/`, compare URLs, GitLab/Bitbucket; host unanchored (`notgithub.com` accepted). | R | Extend + anchor regex; log ignored refs |
@@ -78,6 +93,23 @@ ergonomics**, and **missed fix-commit URL shapes**.
 | 26 | Patch parser drops git-quoted (non-ASCII) paths; multi-package advisories keep only `affected[0]`; prefix SHA dedupe can merge distinct commits. | R / C | Unquote paths; keep all affected; exact-length dedupe |
 
 ## P3 — hardening & housekeeping
+
+> **Status: all fixed.** Dashboard: `TrustedHostMiddleware` (local hosts unless `--host` says
+> otherwise) + same-origin check on every POST · rules: YAML anchors/aliases rejected, 20 000-char cap,
+> exactly one rule per answer (the LLM is told so instead of `rules[1:]` being dropped) · GitHub: 10 MB
+> patch / 2 MB file caps (oversized files skipped and logged), at most 40 source files per commit;
+> git runs non-interactively with a 600 s timeout · Semgrep gets the environment minus any
+> `*KEY*`/`*TOKEN*`/`*SECRET*`/`*PASSWORD*`/`*CREDENTIAL*`/`*AUTH*` variable, metrics off ·
+> tokens summed over `usage.iterations`, cache reads/writes and the serving model reported ·
+> automatic prompt caching on every request · `SemgrepNotInstalled` exception · DB
+> `PRAGMA user_version` (a newer schema is refused) and `foreign_keys=ON`; a finding whose lines
+> moved is matched to its earlier row by snippet (identical calls in one file stay separate) ·
+> `iter_dump` deleted · docs fixed; CI matrix Ubuntu + Windows × Python 3.11 + 3.13.
+>
+> *Rule ids don't distinguish fix commits* — no change needed: a rule describes the vulnerability,
+> not a commit. Every generated rule is its own DB row with its own validation; scans and the pack use
+> the newest validated version per (advisory, rule id), so a rule from a later fix commit supersedes
+> the earlier one instead of both firing.
 
 - Dashboard: no CSRF and no Host check (DNS rebinding can read private snippets) — R. Add `TrustedHostMiddleware` + Origin check.
 - YAML anchor "billion laughs" in rules → 10^5 nodes adds ~20 s per scan — R. Reject aliases, cap YAML size.
@@ -100,7 +132,7 @@ ergonomics**, and **missed fix-commit URL shapes**.
 3. Target discovery at scale: dependents of the affected package, top-N PyPI/npm, org-wide.
 4. Watcher: new-vs-modified records, per-poll token budget, notifications (issue/Slack/exit code).
 5. Non-GitHub fixes (GitLab, Bitbucket).
-6. Missing tests: `scan.py`, CLI exit codes, NVD fallback, watcher non-LLM failures, SARIF schema validation, the Action itself.
+6. Missing tests: NVD fallback, SARIF schema validation, the Action itself (scan.py and CLI exit codes are now covered).
 
 ## Checked and clean
 

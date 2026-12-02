@@ -18,7 +18,7 @@ from .sources import nvd, osv
 
 log = logging.getLogger("aftershock")
 
-MAX_COMMITS = 2  # fix commits per advisory to analyse
+MAX_COMMITS = 5  # fix commits per advisory to try, in order, until one yields a validated rule
 
 
 def is_transient(exc: BaseException) -> bool:
@@ -82,7 +82,7 @@ def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits:
 
 
 def _write_rule_file(rule: Rule, rules_dir: Path) -> Path:
-    safe = lambda s: re.sub(r"[^A-Za-z0-9_.-]", "_", s).strip(".") or "_"  # noqa: E731
+    safe = lambda s: re.sub(r"[^A-Za-z0-9_.-]", "_", s).strip(".") or "_"
     out = rules_dir / safe(rule.advisory_id) / f"{safe(rule.rule_id)}.yaml"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(rule.yaml, encoding="utf-8")

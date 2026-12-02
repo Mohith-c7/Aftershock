@@ -35,7 +35,7 @@ If Semgrep isn't on your `PATH`, point to it with `AFTERSHOCK_SEMGREP=/path/to/s
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AFTERSHOCK_HOME` | `./.aftershock` | Database, cache, generated rules |
+| `AFTERSHOCK_HOME` | `~/.aftershock` | Database, cache, generated rules (never scanned) |
 | `AFTERSHOCK_MODEL` | `claude-opus-5-5` | Claude model used to draft rules |
 | `AFTERSHOCK_MAX_REPAIRS` | `3` | Repair rounds after the first draft |
 | `GITHUB_TOKEN` | – | Optional; only used as a fallback for GitHub API calls |
@@ -52,8 +52,12 @@ aftershock hunt GHSA-xc3p-ff3m-f46v
 #    ...or validate a rule you wrote yourself (no LLM needed)
 aftershock add-rule examples/rules/flask-cors-unnormalized-path.yaml --advisory GHSA-xc3p-ff3m-f46v
 
-# 3. Hunt for variants: local folders, owner/repo, or owner/repo@tag
+#    a rule for one specific fix commit (advisories can list several)
+aftershock add-rule my-rule.yaml --advisory GHSA-xc3p-ff3m-f46v --commit 2fbd2b2c
+
+# 3. Hunt for variants: local folders, owner/repo, owner/repo@tag or owner/repo@<commit sha>
 aftershock scan ./my-service corydolphin/flask-cors@3.0.8 --sarif findings.sarif
+aftershock scan . --fail-on-findings      # for CI: exit code 2 when there are findings
 
 # 4. Triage
 aftershock findings
@@ -108,6 +112,14 @@ aftershock bench examples/seeds.txt
 ## Commands
 `ingest` · `hunt` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
 — see `aftershock <command> --help`.
+
+Exit codes: `0` success · `1` an error (bad input, network, a scan target that could not be
+fetched or scanned) · `2` findings were reported and `--fail-on-findings` was given.
+
+Findings are remembered per advisory, target, file and line. A finding whose code moved (lines
+added above it) keeps its triage status: it is matched to the earlier finding by its snippet.
+`aftershock serve` binds to 127.0.0.1 and refuses other Host headers and cross-site form posts;
+it has no login, so do not expose it on a shared network.
 
 ## Project layout
 ```

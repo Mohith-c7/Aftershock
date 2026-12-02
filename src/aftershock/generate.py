@@ -14,12 +14,25 @@ import yaml
 
 from .llm import LLM, LLMFormatError
 from .models import Advisory, CommitDiff, FileChange, Rule, ValidationResult
-from .semgrep import SemgrepError, check_rule_policy, run_semgrep, semgrep_binary
-from .validate import changed_lines, format_ranges, mutate_identifiers, parseable_files, validate_rule
+from .semgrep import (
+    SemgrepError,
+    SemgrepNotInstalled,
+    check_rule_policy,
+    run_semgrep,
+    semgrep_binary,
+)
+from .validate import (
+    changed_lines,
+    format_ranges,
+    mutate_identifiers,
+    parseable_files,
+    validate_rule,
+)
 
 MAX_FILES = 6  # source files per commit sent to the LLM
 MAX_FILE_CHARS = 15_000  # per-file cap for full "before" content
 MAX_DIFF_CHARS = 12_000  # per-file cap for the diff
+MAX_RULE_CHARS = 20_000  # a real rule is a few hundred chars; bigger means padding or a YAML bomb
 
 _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|testing)/|(^|/)test_[^/]*$|_test\.py$|\.(test|spec)\.[jt]sx?$",
                         re.IGNORECASE)
@@ -197,9 +210,16 @@ def _normalise_rule(rule_yaml: str, advisory_id: str, language: str) -> tuple[st
     """Strip markdown fences and return (yaml, rule_id). Raises ValueError on garbage."""
     text = rule_yaml.strip()
     text = re.sub(r"^```(?:ya?ml)?\s*|\s*```$", "", text)
+    if len(text) > MAX_RULE_CHARS:
+        raise ValueError(f"the rule is too long ({len(text)} chars, max {MAX_RULE_CHARS}); keep it focused")
+    if any(isinstance(ev, (yaml.AliasEvent,)) or getattr(ev, "anchor", None) for ev in yaml.parse(text)):
+        raise ValueError("YAML anchors/aliases (&x / *x) are not allowed; write the rule out in full")
     doc = yaml.safe_load(text)
     if not isinstance(doc, dict) or not isinstance(doc.get("rules"), list) or not doc["rules"]:
         raise ValueError("rule_yaml must be a YAML mapping with a non-empty `rules:` list")
+    if len(doc["rules"]) > 1:
+        raise ValueError(f"return exactly ONE rule in `rules:` (got {len(doc['rules'])}); "
+                         "combine alternatives with pattern-either")
     rule = doc["rules"][0]
     if not isinstance(rule, dict):
         raise ValueError("each entry of `rules:` must be a mapping with id, message, languages, ...")
@@ -250,7 +270,7 @@ def generate_rule(llm: LLM, adv: Advisory, diff: CommitDiff, files: list[FileCha
         except (ValueError, TypeError, AttributeError, yaml.YAMLError) as e:
             result = ValidationResult(syntax_ok=False, error=str(e)[:500])
         except SemgrepError as e:
-            if "not found" in str(e).lower():
+            if isinstance(e, SemgrepNotInstalled):
                 raise
             result = ValidationResult(syntax_ok=False, error=str(e)[:500])
         attempts.append(result)

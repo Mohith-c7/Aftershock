@@ -11,12 +11,18 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from aftershock.config import get_settings
 from aftershock.db import Store
@@ -40,11 +46,32 @@ def _advisory_map(store: Store) -> dict[str, Advisory]:
     return {a.id: a for a in store.list_advisories()}
 
 
-def create_app(db_path: Path | None = None) -> FastAPI:
+LOCAL_HOSTS = ["127.0.0.1", "localhost", "::1", "[::1]"]
+
+
+def _same_origin(request: Request) -> bool:
+    """A browser form POST from another site carries that site's Origin (or Referer): refuse it.
+    Requests with neither header (curl, scripts) are allowed - they can't ride a user's browser."""
+    source = request.headers.get("origin") or request.headers.get("referer")
+    if not source or source == "null":
+        return source is None
+    return urlsplit(source).netloc.lower() == (request.headers.get("host") or "").lower()
+
+
+def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = None) -> FastAPI:
     path = Path(db_path) if db_path is not None else get_settings().db_path
     Store(path).close()  # create the schema up front
 
     app = FastAPI(title="Aftershock", docs_url=None, redoc_url=None, openapi_url=None)
+    # Host check: a DNS-rebinding page (evil.example resolving to 127.0.0.1) sends its own Host.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts or LOCAL_HOSTS)
+
+    @app.middleware("http")
+    async def csrf_guard(request: Request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
+            return PlainTextResponse("cross-site request refused", status_code=403)
+        return await call_next(request)
+
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))  # autoescapes .html
     templates.env.globals["osv_link"] = osv_link
 

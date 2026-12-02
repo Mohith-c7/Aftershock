@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .models import Advisory, Finding, FixCommit, Rule, ValidationResult
 
+SCHEMA_VERSION = 1
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS advisories (
     id          TEXT PRIMARY KEY,
@@ -54,7 +55,18 @@ class Store:
     def __init__(self, path: Path | str):
         self.conn = sqlite3.connect(str(path))
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            self.conn.close()
+            raise RuntimeError(
+                f"{path} was written by a newer Aftershock (schema v{version}, this one knows "
+                f"v{SCHEMA_VERSION}); upgrade Aftershock or point AFTERSHOCK_HOME elsewhere"
+            )
         self.conn.executescript(SCHEMA)
+        if version < SCHEMA_VERSION:  # future migrations go here, one `if version < N:` each
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -68,11 +80,30 @@ class Store:
         self.conn.commit()
 
     def get_advisory(self, adv_id: str) -> Advisory | None:
-        row = self.conn.execute(
-            "SELECT data FROM advisories WHERE id = ? OR data LIKE ?",
-            (adv_id, f'%"{adv_id}"%'),
-        ).fetchone()
-        return _advisory_from_json(row["data"]) if row else None
+        """The advisory with this exact id, else the one listing it as an alias (case-insensitive).
+
+        No LIKE: '%' / '_' in an id must not act as wildcards, and an advisory whose text merely
+        mentions the id must never be returned instead of the real match.
+        """
+        row = self.conn.execute("SELECT data FROM advisories WHERE id = ?", (adv_id,)).fetchone()
+        if row:
+            return _advisory_from_json(row["data"])
+        want = adv_id.strip().lower()
+        if not want:
+            return None
+        if want.isascii():
+            # instr() is a plain substring prefilter (no wildcards); the JSON compare below decides.
+            rows = self.conn.execute(
+                "SELECT data FROM advisories WHERE instr(lower(data), ?) > 0 ORDER BY id", (want,)
+            ).fetchall()
+        else:  # stored JSON escapes non-ASCII, so a substring prefilter could miss
+            rows = self.conn.execute("SELECT data FROM advisories ORDER BY id").fetchall()
+        for r in rows:
+            d = json.loads(r["data"])
+            ids = [d.get("id") or "", *(d.get("aliases") or [])]
+            if any(isinstance(x, str) and x.lower() == want for x in ids):
+                return _advisory_from_json(r["data"])
+        return None
 
     def list_advisories(self) -> list[Advisory]:
         rows = self.conn.execute("SELECT data FROM advisories ORDER BY modified DESC").fetchall()
@@ -107,30 +138,63 @@ class Store:
 
     # ---- findings ---------------------------------------------------------
     def save_finding(self, f: Finding) -> int | None:
-        """Insert a finding; returns its id, or None if it was already known.
+        """Insert one finding; returns its id, or None if it was already known (see save_findings)."""
+        return self.save_findings([f])[0]
+
+    def save_findings(self, findings: list[Finding]) -> list[int | None]:
+        """Store the findings of one scan; returns each one's new id, or None if it was known.
 
         "Known" means the same advisory flagged the same spot before, under any version of its
         rule. A known finding is not stored again; `f.status` is set to the stored status so a
         dismissed finding stays dismissed when a rule is regenerated.
+
+        The spot is (target, path, line), but lines move when code is edited above a finding. So a
+        finding with no row at its line is matched to an older row with the same snippet in the
+        same file - as long as that row's line is not itself matched in this scan (two identical
+        calls in one file stay two findings) - and the row is moved to the new line.
         """
-        row = self.conn.execute(
-            "SELECT status FROM findings WHERE advisory_id = ? AND target = ? AND path = ? AND start_line = ?"
-            " ORDER BY id LIMIT 1",
-            (f.advisory_id, f.target, f.path, f.start_line),
-        ).fetchone()
-        if row:
-            f.status = row["status"]
-            return None
-        cur = self.conn.execute(
-            "INSERT OR IGNORE INTO findings (rule_db_id, advisory_id, target, path, start_line, end_line, snippet)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (f.rule_db_id, f.advisory_id, f.target, f.path, f.start_line, f.end_line, f.snippet),
-        )
+        here = {(f.advisory_id, f.target, f.path, f.start_line) for f in findings}
+        claimed: set[int] = set()
+        out: list[int | None] = []
+        for f in findings:
+            row = self.conn.execute(
+                "SELECT id, status FROM findings WHERE advisory_id = ? AND target = ? AND path = ?"
+                " AND start_line = ? ORDER BY id LIMIT 1",
+                (f.advisory_id, f.target, f.path, f.start_line),
+            ).fetchone()
+            if row is None and f.snippet.strip():
+                candidates = self.conn.execute(
+                    "SELECT id, status, start_line, snippet FROM findings WHERE advisory_id = ?"
+                    " AND target = ? AND path = ? ORDER BY id",
+                    (f.advisory_id, f.target, f.path),
+                ).fetchall()
+                row = next((c for c in candidates
+                            if c["id"] not in claimed
+                            and c["snippet"].strip() == f.snippet.strip()
+                            and (f.advisory_id, f.target, f.path, c["start_line"]) not in here), None)
+                if row is not None:
+                    self.conn.execute(
+                        "UPDATE findings SET start_line = ?, end_line = ? WHERE id = ?",
+                        (f.start_line, f.end_line, row["id"]),
+                    )
+            if row is not None:
+                claimed.add(row["id"])
+                f.status = row["status"]
+                out.append(None)
+                continue
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO findings (rule_db_id, advisory_id, target, path, start_line,"
+                " end_line, snippet) VALUES (?,?,?,?,?,?,?)",
+                (f.rule_db_id, f.advisory_id, f.target, f.path, f.start_line, f.end_line, f.snippet),
+            )
+            if cur.rowcount == 0:
+                out.append(None)
+                continue
+            f.id = cur.lastrowid
+            claimed.add(f.id)
+            out.append(f.id)
         self.conn.commit()
-        if cur.rowcount == 0:
-            return None
-        f.id = cur.lastrowid
-        return f.id
+        return out
 
     def list_findings(self, status: str | None = None) -> list[Finding]:
         sql, args = "SELECT * FROM findings", []

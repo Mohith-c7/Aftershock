@@ -127,7 +127,7 @@ def write_rule_pack(rules: list[Rule], advisories: dict[str, Advisory], out_path
 
 
 def _fingerprint(rule_id: str, path: str, snippet: str) -> str:
-    return hashlib.sha256(f"{rule_id}\n{path}\n{snippet}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{rule_id}\n{path}\n{snippet}".encode()).hexdigest()
 
 
 def _descriptor(rule_id: str, rule: Rule, adv: Advisory) -> dict:
@@ -151,6 +151,9 @@ def findings_to_sarif(
     descriptors: list[dict] = []
     index_of: dict[str, int] = {}
     results: list[dict] = []
+    # Paths are relative to their scan target. When one log covers several targets, the same
+    # relative path can exist in each, so the target becomes part of the fingerprint.
+    multi_target = len({f.target for f in findings if f.status != "dismissed"}) > 1
     for f in findings:
         if f.status == "dismissed":
             continue
@@ -183,7 +186,9 @@ def findings_to_sarif(
                         }
                     }
                 ],
-                "partialFingerprints": {"aftershock/v1": _fingerprint(rule_id, uri, f.snippet)},
+                "partialFingerprints": {"aftershock/v1": _fingerprint(
+                    rule_id, f"{f.target}::{uri}" if multi_target else uri, f.snippet)},
+                "properties": {"target": f.target, "advisory": adv.id},
             }
         )
     return {

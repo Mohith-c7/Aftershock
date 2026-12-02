@@ -26,7 +26,7 @@ class Settings:
     model: str
     max_repair_rounds: int
     github_token: str | None
-    user_agent: str = "aftershock/0.1 (+https://github.com/)"
+    user_agent: str = "aftershock/0.1 (+https://github.com/Mohith-c7/Aftershock)"
 
     @property
     def db_path(self) -> Path:
@@ -42,7 +42,9 @@ class Settings:
 
 
 def get_settings() -> Settings:
-    data_dir = Path(os.environ.get("AFTERSHOCK_HOME", Path.cwd() / ".aftershock"))
+    # Per-user default: one database no matter where you run from, and the cache (which holds
+    # vulnerable pre-fix files) never lands inside a project you are about to scan.
+    data_dir = Path(os.environ.get("AFTERSHOCK_HOME") or Path.home() / ".aftershock").expanduser()
     s = Settings(
         data_dir=data_dir,
         model=os.environ.get("AFTERSHOCK_MODEL", "claude-opus-5-5"),

@@ -149,6 +149,8 @@ def test_hunt_raises_transient_but_skips_missing_commit(tmp_path, monkeypatch):
 
 def test_known_finding_keeps_status_across_rule_versions(tmp_path):
     store = Store(tmp_path / "db")
+    store.save_rule(Rule("GHSA-a", "x", "python", "y", status="validated"))
+    store.save_rule(Rule("GHSA-a", "x", "python", "y", status="validated"))  # findings need real rules
     f1 = Finding(rule_db_id=1, advisory_id="GHSA-a", target="t", path="a.py", start_line=3, end_line=3, snippet="s")
     assert store.save_finding(f1)
     store.set_finding_status(f1.id, "dismissed")

@@ -4,15 +4,25 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install Semgrep in its own environment
         run: |
-          python -m venv /tmp/semgrep && /tmp/semgrep/bin/pip install -q semgrep
-          echo "AFTERSHOCK_SEMGREP=/tmp/semgrep/bin/semgrep" >> "$GITHUB_ENV"
-      - run: pip install -e ".[web,dev]"
-      - run: pytest -q -m "not network"
+          python -m venv "$RUNNER_TEMP/semgrep"
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$RUNNER_TEMP/semgrep/Scripts"; else bin="$RUNNER_TEMP/semgrep/bin"; fi
+          "$bin/python" -m pip install -q semgrep
+          echo "AFTERSHOCK_SEMGREP=$bin/semgrep" >> "$GITHUB_ENV"
+      - run: python -m pip install -e ".[web,dev]"
+      - run: python -m pytest -q -m "not network"

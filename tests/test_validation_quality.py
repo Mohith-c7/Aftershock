@@ -7,9 +7,21 @@ import pytest
 
 from aftershock.generate import generate_rule, repair_feedback, select_files
 from aftershock.llm import LLMFormatError
-from aftershock.models import Advisory, CommitDiff, FileChange, FixCommit, ValidationResult
-from aftershock.validate import (changed_lines, format_ranges, is_near_fix, mutate_identifiers,
-                                 parseable_files, validate_rule)
+from aftershock.models import (
+    Advisory,
+    CommitDiff,
+    FileChange,
+    FixCommit,
+    ValidationResult,
+)
+from aftershock.validate import (
+    changed_lines,
+    format_ranges,
+    is_near_fix,
+    mutate_identifiers,
+    parseable_files,
+    validate_rule,
+)
 
 GOOD = """rules:
 - id: cmd

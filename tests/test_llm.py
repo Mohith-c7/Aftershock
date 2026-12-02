@@ -29,7 +29,7 @@ class _Stream:
 class StubClient:
     def __init__(self, resp):
         self.kwargs = None
-        stream = lambda **kw: (setattr(self, "kwargs", kw), _Stream(resp))[1]  # noqa: E731
+        stream = lambda **kw: (setattr(self, "kwargs", kw), _Stream(resp))[1]
         self.beta = SimpleNamespace(messages=SimpleNamespace(stream=stream))
 
 
