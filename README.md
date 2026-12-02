@@ -29,15 +29,21 @@ Details and design decisions: [docs/PLAN.md](docs/PLAN.md).
 ```bash
 pip install -e ".[web]"          # Aftershock
 pip install semgrep              # Semgrep CLI (ideally in its own venv / pipx)
-export ANTHROPIC_API_KEY=...     # only needed for automatic rule generation
+cp .env.example .env             # then put your ANTHROPIC_API_KEY in .env
+aftershock doctor                # checks Semgrep, git, the data dir and the key (never prints it)
 ```
-If Semgrep isn't on your `PATH`, point to it with `AFTERSHOCK_SEMGREP=/path/to/semgrep`.
+Settings come from environment variables or a `.env` file. Only trusted files are read:
+`$AFTERSHOCK_ENV_FILE`, `.env` in this checkout, then `~/.aftershock/.env`. A `.env` in the
+directory you happen to scan is never loaded. Real environment variables always win, and `.env` is
+git-ignored. The API key is only needed for automatic rule generation (`hunt`, `watch`, `bench`).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `AFTERSHOCK_HOME` | `~/.aftershock` | Database, cache, generated rules (never scanned) |
 | `AFTERSHOCK_MODEL` | `claude-opus-5-5` | Claude model used to draft rules |
-| `AFTERSHOCK_MAX_REPAIRS` | `3` | Repair rounds after the first draft |
+| `AFTERSHOCK_MAX_REPAIRS` | `3` | Repair rounds after the first draft (0–10) |
+| `AFTERSHOCK_SEMGREP` | `semgrep` on `PATH` | Path to the Semgrep executable |
+| `AFTERSHOCK_ENV_FILE` | – | Extra `.env` file to read first |
 | `GITHUB_TOKEN` | – | Optional; only used as a fallback for GitHub API calls |
 | `NVD_API_KEY` | – | Optional; higher NVD rate limit |
 
@@ -110,7 +116,7 @@ aftershock bench examples/seeds.txt
 ```
 
 ## Commands
-`ingest` · `hunt` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
+`doctor` · `ingest` · `hunt` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
 — see `aftershock <command> --help`.
 
 Exit codes: `0` success · `1` an error (bad input, network, a scan target that could not be

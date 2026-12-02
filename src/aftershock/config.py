@@ -1,8 +1,19 @@
-"""Runtime configuration, read from environment variables with sensible defaults."""
+"""Runtime configuration, read from environment variables with sensible defaults.
+
+Variables can also live in a `.env` file (see `.env.example`). Only trusted locations are read,
+never the current directory - a repo you are scanning must not be able to set AFTERSHOCK_SEMGREP:
+
+1. the file named by AFTERSHOCK_ENV_FILE
+2. `.env` in the Aftershock source checkout (editable installs)
+3. `~/.aftershock/.env`
+
+Variables already set in the real environment always win over any file.
+"""
 
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +52,56 @@ class Settings:
         return self.data_dir / "rules"
 
 
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
+_loaded_env_files: list[Path] = []
+
+
+def parse_env_file(text: str) -> dict[str, str]:
+    """KEY=VALUE lines; `#` comments, blank lines, `export ` and matching quotes are handled."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = _ENV_LINE.match(line)
+        if not m:
+            continue
+        key, value = m.group(1), m.group(2)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        else:
+            value = re.sub(r"\s+#.*$", "", value)  # trailing comment on an unquoted value
+        out[key] = value
+    return out
+
+
+def env_file_candidates() -> list[Path]:
+    """Trusted .env locations, highest priority first."""
+    paths = []
+    if os.environ.get("AFTERSHOCK_ENV_FILE"):
+        paths.append(Path(os.environ["AFTERSHOCK_ENV_FILE"]).expanduser())
+    checkout = Path(__file__).resolve().parents[2]
+    if (checkout / "pyproject.toml").is_file() and (checkout / "src" / "aftershock").is_dir():
+        paths.append(checkout / ".env")
+    paths.append(Path.home() / ".aftershock" / ".env")
+    return paths
+
+
+def load_env_files() -> list[Path]:
+    """Load trusted .env files into os.environ without overriding real variables.
+    Returns the files that were read (each is read once per process).
+    AFTERSHOCK_NO_ENV_FILE=1 turns this off (the test suite uses it)."""
+    if os.environ.get("AFTERSHOCK_NO_ENV_FILE") == "1":
+        return []
+    for path in env_file_candidates():
+        if path in _loaded_env_files or not path.is_file():
+            continue
+        for key, value in parse_env_file(path.read_text(encoding="utf-8-sig")).items():
+            if value and key not in os.environ:
+                os.environ[key] = value
+        _loaded_env_files.append(path)
+    return list(_loaded_env_files)
+
+
 def get_settings() -> Settings:
     # Per-user default: one database no matter where you run from, and the cache (which holds
     # vulnerable pre-fix files) never lands inside a project you are about to scan.
@@ -48,12 +109,25 @@ def get_settings() -> Settings:
     s = Settings(
         data_dir=data_dir,
         model=os.environ.get("AFTERSHOCK_MODEL", "claude-opus-5-5"),
-        max_repair_rounds=int(os.environ.get("AFTERSHOCK_MAX_REPAIRS", "3")),
+        max_repair_rounds=_int_env("AFTERSHOCK_MAX_REPAIRS", 3, 0, 10),
         github_token=os.environ.get("GITHUB_TOKEN") or None,
     )
     for d in (s.data_dir, s.cache_dir, s.rules_dir):
         d.mkdir(parents=True, exist_ok=True)
     return s
+
+
+def _int_env(name: str, default: int, low: int, high: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high}, got {value}")
+    return value
 
 
 def language_for(path: str) -> str | None:

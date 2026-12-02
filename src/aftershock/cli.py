@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import typer
 
-from .config import get_settings
+from .config import get_settings, load_env_files
 from .db import Store
 from .models import Rule
 
@@ -37,6 +37,12 @@ def _advisory_map(store: Store) -> dict:
 def main(verbose: bool = typer.Option(False, "--verbose", "-v", help="Show debug logs.")) -> None:
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    load_env_files()
+    try:
+        get_settings()
+    except ValueError as e:  # e.g. AFTERSHOCK_MAX_REPAIRS=abc
+        typer.secho(f"configuration error: {e}", fg="red")
+        raise typer.Exit(1) from None
 
 
 @app.command()
@@ -389,6 +395,92 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
                     fg="yellow")
         allowed = ["*"]
     uvicorn.run(create_app(allowed_hosts=allowed), host=host, port=port)
+
+
+def _check(ok: bool | None, label: str, detail: str = "") -> None:
+    mark, colour = {True: ("ok  ", "green"), False: ("FAIL", "red"), None: ("warn", "yellow")}[ok]
+    typer.secho(f"  [{mark}] {label}" + (f"  {detail}" if detail else ""), fg=colour)
+
+
+@app.command()
+def doctor(offline: bool = typer.Option(False, "--offline", help="Skip the checks that need the network.")) -> None:
+    """Check the setup: env files, Semgrep, git, data dir, API key, GitHub. Never prints secrets."""
+    import os
+    import shutil
+    import subprocess
+
+    from .config import env_file_candidates
+    from .semgrep import SemgrepError, semgrep_binary
+
+    settings = get_settings()
+    failed = False
+    typer.echo("Configuration")
+    loaded = load_env_files()
+    for path in env_file_candidates():
+        if path in loaded:
+            _check(True, f"env file {path}", "loaded")
+        else:
+            typer.echo(f"  [ -- ] env file {path}  (not present, optional)")
+    if not loaded:
+        _check(None, "no .env file loaded", "copy .env.example to .env to configure Aftershock")
+    typer.echo(f"  data dir   {settings.data_dir}")
+    typer.echo(f"  model      {settings.model}   repair rounds {settings.max_repair_rounds}")
+
+    typer.echo("Tools")
+    try:
+        exe = semgrep_binary()
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=120)
+        _check(out.returncode == 0, "semgrep", f"{out.stdout.strip()} ({exe})")
+        failed |= out.returncode != 0
+    except (SemgrepError, OSError, subprocess.TimeoutExpired) as e:
+        _check(False, "semgrep", str(e))
+        failed = True
+    git = shutil.which("git")
+    _check(bool(git), "git", git or "not on PATH (needed to scan owner/repo targets)")
+    failed |= not git
+    try:
+        probe = settings.data_dir / ".write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        _check(True, "data dir is writable")
+    except OSError as e:
+        _check(False, "data dir is writable", str(e))
+        failed = True
+    try:
+        import fastapi  # noqa: F401
+        import uvicorn  # noqa: F401
+        _check(True, "dashboard extra installed")
+    except ImportError:
+        _check(None, "dashboard extra installed", "pip install 'aftershock[web]' to use `serve`")
+
+    typer.echo("Credentials")
+    key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not key:
+        _check(None, "ANTHROPIC_API_KEY", "not set: `hunt`, `watch` and `bench` need it (add-rule/scan don't)")
+    elif offline:
+        _check(True, "ANTHROPIC_API_KEY", "set (not verified: --offline)")
+    else:
+        import anthropic
+
+        try:
+            anthropic.Anthropic().models.retrieve(settings.model)
+            _check(True, "ANTHROPIC_API_KEY", f"valid; model {settings.model} is available")
+        except anthropic.AuthenticationError:
+            _check(False, "ANTHROPIC_API_KEY", "rejected by the API (check for a typo or a revoked key)")
+            failed = True
+        except anthropic.NotFoundError:
+            _check(False, "AFTERSHOCK_MODEL", f"{settings.model} is not available to this key")
+            failed = True
+        except anthropic.APIError as e:
+            _check(None, "ANTHROPIC_API_KEY", f"could not verify: {type(e).__name__}")
+    if settings.github_token:
+        _check(True, "GITHUB_TOKEN", "set (optional; used only as an API fallback)")
+    else:
+        _check(None, "GITHUB_TOKEN", "not set (optional)")
+    if failed:
+        typer.secho("Some required checks failed.", fg="red")
+        raise typer.Exit(1)
+    typer.secho("Ready.", fg="green")
 
 
 if __name__ == "__main__":
