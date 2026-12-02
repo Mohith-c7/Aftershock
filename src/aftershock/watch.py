@@ -36,6 +36,7 @@ class BudgetExhausted(RetryLater):
 class WatchReport:
     advisories_seen: int = 0
     rules_validated: int = 0
+    rules_review: int = 0  # validated but flagged as broad: not scanned until a person accepts them
     new_findings: list = field(default_factory=list)
     spent_usd: float = 0.0
     spent_tokens: int = 0
@@ -158,6 +159,7 @@ def _process(vuln_id: str, store: Store, settings: Settings, llm: LLM, targets: 
         return
     validated = [r for r in rules if r.status == "validated"]
     report.rules_validated += len(validated)
+    report.rules_review += sum(r.status == "review" for r in rules)
     for target in targets if validated else []:
         try:
             path, label = resolve_target(target, settings.cache_dir)
@@ -178,6 +180,9 @@ def notify(webhook: str, report: WatchReport, advisories: dict | None = None) ->
         lines.append(f"- {f.advisory_id}{what} in {f.target} at {f.path}:{f.start_line}")
     if len(report.new_findings) > 20:
         lines.append(f"... and {len(report.new_findings) - 20} more")
+    if report.rules_review:
+        lines.append(f"{report.rules_review} new rule(s) may be too broad and wait for review "
+                     "(`aftershock rules --status review`).")
     if report.budget_exhausted:
         lines.append("Daily Claude budget reached; the watcher continues tomorrow.")
     payload = {
@@ -185,6 +190,7 @@ def notify(webhook: str, report: WatchReport, advisories: dict | None = None) ->
         "findings": [{"advisory": f.advisory_id, "target": f.target, "path": f.path, "line": f.start_line}
                      for f in report.new_findings],
         "rules_validated": report.rules_validated,
+        "rules_review": report.rules_review,
         "budget_exhausted": report.budget_exhausted,
     }
     try:

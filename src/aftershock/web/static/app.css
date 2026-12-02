@@ -160,6 +160,7 @@ form.inline { display: inline; margin: 0; }
 .badge { display: inline-block; min-width: 20px; height: 16px; padding: 0 6px; border-radius: 8px; background: var(--neutral-bg); color: var(--text);
          font-size: 12px; line-height: 16px; text-align: center; font-weight: 400; }
 .badge-brand { background: var(--brand); color: var(--brand-text); font-weight: 600; }
+.badge-warn { background: var(--warning-bg); color: var(--warning-text); font-weight: 600; }
 .badge.bump { animation: bump var(--medium) var(--ease); }
 @keyframes bump { 50% { transform: scale(1.25); } }
 .sev { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; white-space: nowrap; }

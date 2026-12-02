@@ -16,7 +16,12 @@
       </div>
     </div>
     <div class="actions">
-      {% if rule.status == "validated" %}
+      {% if rule.status == "review" %}
+      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+        <input type="hidden" name="status" value="validated"><button type="submit" class="btn btn-primary">Accept rule</button></form>
+      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+        <input type="hidden" name="status" value="rejected"><button type="submit" class="btn">Reject</button></form>
+      {% elif rule.status == "validated" %}
       <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
         <input type="hidden" name="status" value="rejected"><button type="submit" class="btn">Retire this rule</button></form>
       {% elif rule.status == "rejected" and v and v.passed %}
@@ -27,6 +32,11 @@
   </div>
 </header>
 
+{% if rule.status == "review" %}
+<div class="notice warn" role="note">{{ state_icon("warn") }}<div><strong>This rule needs your review.</strong> It passed validation, but it also matches
+  {{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository after the fix, so it may be too broad.
+  Scans and the rule pack ignore it until you accept it. Look at the matches below: if they are more copies of the bug, accept it; if they are ordinary code, reject it.</div></div>
+{% endif %}
 <div class="split">
   <div class="primary">
     <section aria-labelledby="val-h">
@@ -71,7 +81,7 @@
         {% if others %}<dt>{{ "Other fixes" if rule.commit_url else "Advisory fixes" }}</dt><dd>{% for c in others %}<a class="mono" href="{{ c.url }}">{{ c.sha[:7] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
         <dt>Claude rounds</dt><dd>{{ rule.rounds }}</dd>
         <dt>Findings</dt><dd>{% if n_findings %}<a href="/advisories/{{ rule.advisory_id|urlencode }}">{{ n_findings }}</a>{% else %}None{% endif %}</dd>
-        <dt>Used by</dt><dd>{{ "Scans and the rule pack" if rule.status == "validated" else "Nothing (not active)" }}</dd>
+        <dt>Used by</dt><dd>{{ "Scans and the rule pack" if rule.status == "validated" else "Nothing until you accept it" if rule.status == "review" else "Nothing (not active)" }}</dd>
       </dl>
     </section>
     {% set ex = rule.explanation|explain %}

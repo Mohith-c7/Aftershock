@@ -6,13 +6,13 @@
   <h1>Rules{% if advisory %} <span class="subtle" style="font-weight: 400;">for {{ advisory }}</span>{% endif %}</h1>
   <a class="btn" href="/export/rules.yaml" download>{{ icon("download") }}Rule pack</a>
 </header>
-{% set labels = {"validated": "Active", "rejected": "Retired or failed", "draft": "Draft"} %}
+{% set labels = {"validated": "Active", "review": "Needs review", "rejected": "Retired or failed", "draft": "Draft"} %}
 <section>
   <div class="toolbar">
     <nav class="tabs" aria-label="Status">
       <a class="tab" href="/rules{% if advisory %}?advisory={{ advisory|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge">{{ total }}</span></a>
       {% for s in statuses %}
-      <a class="tab" href="/rules?status={{ s }}{% if advisory %}&amp;advisory={{ advisory|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>{{ labels[s] }} <span class="badge">{{ counts[s] }}</span></a>
+      <a class="tab" href="/rules?status={{ s }}{% if advisory %}&amp;advisory={{ advisory|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>{{ labels[s] }} <span class="badge {{ 'badge-warn' if s == 'review' and counts[s] }}">{{ counts[s] }}</span></a>
       {% endfor %}
     </nav>
   </div>
@@ -33,7 +33,7 @@
         {% set total_checks = 3 + (1 if v.near_fix >= 0 else 0) + (1 if v.mutant_checked else 0) + (1 if v.fixed_repo_matches >= 0 else 0) %}
         {% set ok_checks = (1 if v.syntax_ok else 0) + (1 if v.matches_before > 0 else 0) + (1 if v.matches_after == 0 else 0) + (1 if v.near_fix > 0 else 0) + (1 if v.mutant_checked and v.matches_mutant > 0 and not v.mutant_missed else 0) + (1 if v.fixed_repo_matches == 0 else 0) %}
         <span class="{{ '' if ok_checks == total_checks else 'subtle' }}">{{ ok_checks }}/{{ total_checks }}</span>
-        {% if v.fixed_repo_matches > 0 %}<span class="loz loz-warn" title="matches in the repository at the fix commit">May be broad</span>{% endif %}
+        {% if v.fixed_repo_matches > 0 and r.status != "review" %}<span class="loz loz-warn" title="matches in the repository at the fix commit">May be broad</span>{% endif %}
         {% else %}<span class="subtlest">Not run</span>{% endif %}
       </td>
       <td>{% if r.commit_url %}<a class="mono" href="{{ r.commit_url }}">{{ r.commit_url.rsplit("/", 1)[-1][:7] }}</a>{% else %}<span class="subtlest">unknown</span>{% endif %}</td>

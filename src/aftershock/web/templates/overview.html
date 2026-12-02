@@ -15,7 +15,7 @@
   <a href="/findings?status=confirmed"><span class="num" data-count="confirmed">{{ finding_counts.confirmed }}</span><span class="lbl">confirmed</span>
     <span class="extra">· <span data-count="dismissed">{{ finding_counts.dismissed }}</span> dismissed</span></a>
   <a href="/rules?status=validated" aria-label="{{ rule_counts.validated }} validated rules"><span class="num">{{ rule_counts.validated }}</span><span class="lbl">active rule{{ '' if rule_counts.validated == 1 else 's' }}</span>
-    {% if broad %}<span class="extra">· {{ broad|length }} may be broad</span>{% endif %}</a>
+    {% if rule_counts.review %}<span class="extra">· {{ rule_counts.review }} to review</span>{% endif %}</a>
   <a href="/advisories"><span class="num">{{ n_advisories }}</span><span class="lbl">advisor{{ 'y' if n_advisories == 1 else 'ies' }} tracked</span></a>
 </nav>
 

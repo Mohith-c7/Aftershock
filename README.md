@@ -137,7 +137,7 @@ aftershock bench examples/bench-20.txt
 ```
 
 ## Commands
-`doctor` · `ingest` · `hunt` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
+`doctor` · `ingest` · `hunt` · `review-rule` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
 — see `aftershock <command> --help`.
 
 Exit codes: `0` success · `1` an error (network, a scan target that could not be fetched or
@@ -147,7 +147,9 @@ scanned) · `2` usage error (bad advisory id, missing file) or findings reported
 Every new rule records the fix commit it was validated against, and (unless
 `AFTERSHOCK_BREADTH_CHECK=0` / `--no-breadth-check`) is run once over the whole repository *at the
 fix commit*: matches there are either more unfixed instances or a sign the rule is too broad, and
-are shown as a warning in the CLI and the dashboard. `hunt` and `bench` print tokens used and an
+are shown as a warning in the CLI and the dashboard. Such a rule is held as **Needs review**: scans,
+the watcher and the rule pack ignore it until you accept it (`aftershock review-rule <id> accept`
+or `reject`, or the buttons on its dashboard page). `hunt` and `bench` print tokens used and an
 estimated cost (first-party API prices; override with `AFTERSHOCK_PRICE_PER_MTOK`).
 
 Local scan targets are labelled `folder-name#hash` rather than by absolute path, so SARIF files

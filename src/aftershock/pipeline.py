@@ -79,16 +79,30 @@ def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits:
                 result.rule.commit_url = commit.url
                 if result.rule.status == "validated" and breadth:
                     breadth_check(result.rule, commit, settings)
+                    settle_review(result.rule)
                 store.save_rule(result.rule)
                 if result.rule.status == "validated":
                     _write_rule_file(result.rule, settings.rules_dir)
                 rules.append(result.rule)
-            if any(r.status == "validated" for r in rules):
+            if any(r.status in ("validated", "review") for r in rules):
                 break  # one validated rule set per advisory is enough
     return rules
 
 
 MAX_BREADTH_LOCATIONS = 20
+
+
+def needs_review(rule: Rule) -> bool:
+    """A validated rule that also fires in the repository *after* the fix may be too broad."""
+    return bool(rule.validation and rule.validation.fixed_repo_matches > 0)
+
+
+def settle_review(rule: Rule) -> Rule:
+    """Hold back a validated rule the breadth check flagged: status "review" keeps it out of scans,
+    the watcher and the rule pack until a person accepts it (`aftershock review-rule ID accept`)."""
+    if rule.status == "validated" and needs_review(rule):
+        rule.status = "review"
+    return rule
 
 
 def breadth_check(rule: Rule, commit: FixCommit, settings: Settings) -> None:

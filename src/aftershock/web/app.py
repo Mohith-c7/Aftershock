@@ -40,7 +40,7 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PAGE_SIZE = 50
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MODERATE": 2, "MEDIUM": 2, "LOW": 3}
-RULE_STATUSES = ("draft", "validated", "rejected")
+RULE_STATUSES = ("validated", "review", "rejected", "draft")
 FINDING_STATUSES = ("new", "confirmed", "dismissed")
 STATUS_LABELS = {"confirmed": "Confirm", "dismissed": "Dismiss", "new": "Reopen"}
 MAX_FORM_BYTES = 4096  # the triage forms post two short fields
@@ -158,6 +158,7 @@ def _shell(store: Store) -> dict:
     """Counts for the sidebar, shown on every page."""
     findings = store.list_findings(status="new")
     return {"open": len(findings), "rules": len(store.list_rules(status="validated")),
+            "review": len(store.list_rules(status="review")),
             "advisories": len(store.list_advisories())}
 
 
@@ -256,14 +257,16 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
         open_findings = [f for f in findings if f.status == "new"]
         triage = sorted(open_findings, key=lambda f: (_sev_rank(advs.get(f.advisory_id)), -(f.id or 0)))[:8]
         validated = [r for r in rules if r.status == "validated"]
-        broad = [r for r in validated if r.validation and r.validation.fixed_repo_matches > 0]
+        review = [r for r in rules if r.status == "review"]
+        broad = review
         return render(
             request, "overview.html", nav="overview", shell=shell,
             n_advisories=len(advs),
             rule_counts={s: sum(r.status == s for r in rules) for s in RULE_STATUSES},
             finding_counts={s: sum(f.status == s for f in findings) for s in FINDING_STATUSES},
             n_rules=len(rules), n_findings=len(findings),
-            triage=triage, advisories=advs, recent_rules=sorted(validated, key=lambda r: -(r.id or 0))[:5],
+            triage=triage, advisories=advs, recent_rules=(sorted(review, key=lambda r: -(r.id or 0))
+                                    + sorted(validated, key=lambda r: -(r.id or 0)))[:6],
             broad=broad, watch=watch, labels=STATUS_LABELS, here="/",
         )
 
@@ -314,7 +317,7 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
     async def set_rule_status(request: Request, rule_id: int):
         form = await _read_form(request)
         status = (form.get("status") or [""])[0]
-        if status not in ("validated", "rejected"):
+        if status not in ("validated", "rejected", "review"):
             raise HTTPException(status_code=400, detail="Invalid rule status.")
         try:
             ok, previous = await run_in_threadpool(_update_rule_status, rule_id, status)

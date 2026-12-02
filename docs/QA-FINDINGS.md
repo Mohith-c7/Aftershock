@@ -97,7 +97,7 @@ Spot checks: the ReDoS rules generalise to a regex *shape* (markdown2) or a code
 
 | ID | Sev | Area | Finding | Suggested fix |
 |---|---|---|---|---|
-| B-01 | Medium | Rule quality | A rule the breadth check flags is still marked validated and used by scans and the rule pack. | Mark such rules "needs review" (not used until a person accepts it); show the breadth hits to review. |
+| B-01 | Medium | Rule quality | **Fixed.** A rule the breadth check flags is now held as **Needs review**: scans, the watcher and the rule pack ignore it until a person accepts it (`aftershock review-rule ID accept\|reject`, or Accept / Reject on its dashboard page, with Undo). Existing databases move flagged rules to review on upgrade (schema v4); on the benchmark data that is pyyaml, langchain and bleach, and the pack drops from 22 to 19 rules. | - |
 | B-02 | Medium | Rule quality | "Validated" with the rename check skipped is weaker evidence, but looks the same. | Show it as validated-with-caveat; try a second renaming strategy for JS before skipping. |
 | B-03 | Low | Benchmark | `bench` measures yield, not precision: 20/20 says nothing about false positives elsewhere. | Add a negative corpus (popular clean projects) and report matches per rule. |
 | B-04 | Low | Performance | The breadth check clones whole repositories at depth 1 (gradio, mlflow, langchain are large). | Cache clones per repo and fetch only the fix commit into it; skip very large repos with a note. |

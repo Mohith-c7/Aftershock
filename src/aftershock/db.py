@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .models import Advisory, Finding, FixCommit, Rule, ValidationResult
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS advisories (
     id          TEXT PRIMARY KEY,
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS rules (
     rule_id     TEXT NOT NULL,
     language    TEXT NOT NULL,
     yaml        TEXT NOT NULL,
-    status      TEXT NOT NULL,           -- draft | validated | rejected
+    status      TEXT NOT NULL,           -- draft | validated | review | rejected
     rounds      INTEGER NOT NULL DEFAULT 0,
     explanation TEXT NOT NULL DEFAULT '',
     validation  TEXT,                    -- ValidationResult as JSON
@@ -82,6 +82,11 @@ class Store:
         fcols = {r["name"] for r in self.conn.execute("PRAGMA table_info(findings)")}
         if version < 3 and "context" not in fcols:  # v3: findings keep the code around the match
             self.conn.execute("ALTER TABLE findings ADD COLUMN context TEXT NOT NULL DEFAULT ''")
+        if version < 4:  # v4: validated rules the breadth check flagged wait for a person to accept them
+            self.conn.execute(
+                "UPDATE rules SET status = 'review' WHERE status = 'validated' AND validation IS NOT NULL"
+                " AND json_valid(validation) AND COALESCE(json_extract(validation, '$.fixed_repo_matches'), -1) > 0"
+            )
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
 
@@ -149,15 +154,18 @@ class Store:
         self.conn.commit()
 
     def set_rule_status(self, rule_db_id: int, status: str) -> bool:
-        """Retire (reject) a rule, or re-enable one. Only a rule that passed validation can be
-        validated: a human can switch a rule off, never vouch for one that failed."""
-        if status not in ("validated", "rejected"):
+        """Accept or re-enable a rule ("validated"), or retire / reject it ("rejected"). Only a rule
+        that passed validation can be validated: a person can switch a rule off, or accept one the
+        breadth check flagged ("review"), but never vouch for one that failed."""
+        if status not in ("validated", "rejected", "review"):
             raise ValueError(f"invalid rule status: {status}")
         rule = self.get_rule(rule_db_id)
         if rule is None:
             return False
-        if status == "validated" and not (rule.validation and rule.validation.passed):
+        if status in ("validated", "review") and not (rule.validation and rule.validation.passed):
             raise ValueError("only a rule that passed validation can be validated")
+        if status == "review" and not rule.validation.fixed_repo_matches > 0:
+            raise ValueError("only a rule the breadth check flagged can go back to review")
         self.conn.execute("UPDATE rules SET status = ? WHERE id = ?", (status, rule_db_id))
         self.conn.commit()
         return True

@@ -136,7 +136,7 @@ def _token_line(llm) -> str:
 
 
 def _print_rule(r: Rule) -> None:
-    color = "green" if r.status == "validated" else "red"
+    color = {"validated": "green", "review": "yellow"}.get(r.status, "red")
     v = r.validation
     stats = f"pre={v.matches_before} post={v.matches_after} mutant={v.matches_mutant}" if v else ""
     typer.secho(f"[{r.status}] rule #{r.id} {r.rule_id} ({r.language}) rounds={r.rounds} {stats}", fg=color)
@@ -151,6 +151,9 @@ def _print_rule(r: Rule) -> None:
                     f"unfixed variants or a too-broad rule; review: {shown}{more}", fg="yellow")
     elif v and v.fixed_repo_matches == 0:
         typer.echo("    breadth: no matches in the whole repo at the fix commit")
+    if r.status == "review":
+        typer.secho(f"    needs review: not used by scans or the rule pack until accepted - "
+                    f"`aftershock review-rule {r.id} accept` (or `reject`)", fg="yellow")
     if r.explanation:
         typer.echo(f"    {r.explanation}")
 
@@ -187,7 +190,7 @@ def add_rule(rule_file: Path = typer.Argument(..., exists=True, dir_okay=False, 
 
     from . import github
     from .generate import _normalise_rule, select_files
-    from .pipeline import _client, _write_rule_file, breadth_check
+    from .pipeline import _client, _write_rule_file, breadth_check, settle_review
     from .pipeline import ingest as do_ingest
     from .validate import validate_rule
 
@@ -230,6 +233,7 @@ def add_rule(rule_file: Path = typer.Argument(..., exists=True, dir_okay=False, 
                 explanation="hand-written", commit_url=used.url if used else "")
     if rule.status == "validated" and (settings.breadth_check if breadth is None else breadth):
         breadth_check(rule, used, settings)
+        settle_review(rule)
     store.save_rule(rule)
     if rule.status == "validated":
         _write_rule_file(rule, settings.rules_dir)
@@ -327,6 +331,7 @@ class FindingStatus(str, Enum):
 
 class RuleStatus(str, Enum):
     validated = "validated"
+    review = "review"
     draft = "draft"
     rejected = "rejected"
 
@@ -439,7 +444,7 @@ def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readabl
 
     settings, store, llm = get_settings(), _store(), _llm()
     ids = [line.split()[0] for line in load_targets(seeds)]  # allow trailing "# comment"
-    validated = repaired = attempted = 0
+    validated = repaired = attempted = review = 0
     for vid in ids:
         try:
             adv = do_ingest(vid, store, settings)
@@ -455,14 +460,45 @@ def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readabl
         except (LLMError, SemgrepError, httpx.HTTPError, ValueError) as e:
             typer.secho(f"{vid:<24} error: {e}", fg="red")
             continue
-        ok = [r for r in rules_ if r.status == "validated"]
+        ok = [r for r in rules_ if r.status in ("validated", "review")]
         validated += bool(ok)
+        review += any(r.status == "review" for r in ok)
         repaired += any(r.rounds > 1 for r in ok)
         status = f"validated in {ok[0].rounds} round(s)" if ok else "no valid rule"
+        if ok and any(r.status == "review" for r in ok):
+            status += " - needs review (may be broad)"
         typer.echo(f"{vid:<24} {status}")
     if attempted:
         typer.echo(f"\nyield: {validated}/{attempted} ({validated / attempted:.0%})   "
-                   f"needed repair: {repaired}   {_token_line(llm)}")
+                   f"needed repair: {repaired}   need review: {review}   {_token_line(llm)}")
+
+
+class ReviewDecision(str, Enum):
+    accept = "accept"
+    reject = "reject"
+
+
+@app.command("review-rule")
+def review_rule(rule_db_id: int = typer.Argument(..., help="Rule number (see `aftershock rules`)"),
+                decision: ReviewDecision = typer.Argument(..., help="accept: use it in scans and the "
+                                                                    "rule pack; reject: retire it")) -> None:
+    """Accept or reject a rule (e.g. one the breadth check flagged as possibly too broad)."""
+    store = _store()
+    rule = store.get_rule(rule_db_id)
+    if rule is None:
+        typer.secho(f"rule #{rule_db_id} not found", fg="red")
+        raise typer.Exit(1)
+    try:
+        store.set_rule_status(rule_db_id, "validated" if decision is ReviewDecision.accept else "rejected")
+    except ValueError as e:
+        typer.secho(str(e), fg="red")
+        raise typer.Exit(1) from None
+    rule = store.get_rule(rule_db_id)
+    if rule.status == "validated":
+        from .pipeline import _write_rule_file
+
+        _write_rule_file(rule, get_settings().rules_dir)
+    _print_rule(rule)
 
 
 @app.command()

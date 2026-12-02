@@ -387,3 +387,24 @@ def test_explain_parts():
     assert explain_parts("hand-written") == {}
     assert explain_parts("Plain words") == {"summary": "Plain words"}
     assert explain_parts("Bug: source=a; sink=b; fix=c") == {"summary": "Bug", "source": "a", "sink": "b", "fix": "c"}
+
+
+def test_review_rule_page_and_accept(tmp_path):
+    path = tmp_path / "review.db"
+    store = Store(path)
+    v = ValidationResult(syntax_ok=True, matches_before=1, matches_after=0, matches_mutant=1,
+                         fixed_repo_matches=2, fixed_repo_locations=["lib/a.py:3", "lib/b.py:9"])
+    rid = store.save_rule(Rule(ADV_ID, "broad-rule", "python", RULE_YAML, status="review", validation=v))
+    store.close()
+    c = TestClient(create_app(path), base_url="http://127.0.0.1")
+    page = c.get(f"/rules/{rid}").text
+    assert "Needs review" in page and "This rule needs your review." in page and "lib/b.py:9" in page
+    assert "Accept rule" in page and 'value="rejected"' in page
+    assert 'aria-label="1 rules need review"' in page
+    assert "Needs review" in c.get("/rules?status=review").text
+    assert "1 to review" in c.get("/").text
+    r = c.post(f"/rules/{rid}/status", data={"status": "validated"}, headers={"Accept": "application/json"})
+    assert r.json() == {"id": rid, "status": "validated", "previous": "review"}
+    assert "Retire this rule" in c.get(f"/rules/{rid}").text
+    undo = c.post(f"/rules/{rid}/status", data={"status": "review"}, headers={"Accept": "application/json"})
+    assert undo.json()["status"] == "review" and "Accept rule" in c.get(f"/rules/{rid}").text

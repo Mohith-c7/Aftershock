@@ -201,8 +201,9 @@
     }
     if (pending && pending.rule) {
       flag({
-        title: pending.to === "rejected" ? "Rule retired" : "Rule re-enabled",
-        text: pending.to === "rejected" ? "Scans and the rule pack no longer use it." : "Scans and the rule pack use it again.",
+        title: pending.to === "rejected" ? (pending.from === "review" ? "Rule rejected" : "Rule retired")
+                                         : (pending.from === "review" ? "Rule accepted" : "Rule re-enabled"),
+        text: pending.to === "rejected" ? "Scans and the rule pack don't use it." : "Scans and the rule pack now use it.",
         actions: pending.from ? [{ label: "Undo", run: function () {
           post(pending.rule, pending.from).then(function () { location.reload(); });
         } }] : [],

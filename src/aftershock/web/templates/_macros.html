@@ -49,6 +49,7 @@
 {% macro rule_status(rule) -%}
 {%- set v = rule.validation -%}
 {%- if rule.status == "validated" -%}<span class="loz loz-active">Active</span>
+{%- elif rule.status == "review" -%}<span class="loz loz-warn" title="Passed validation but also matches code after the fix">Needs review</span>
 {%- elif rule.status == "rejected" and v and v.passed -%}<span class="loz">Retired</span>
 {%- elif rule.status == "rejected" -%}<span class="loz loz-confirmed">Failed</span>
 {%- else -%}<span class="loz loz-warn">Draft</span>{%- endif -%}

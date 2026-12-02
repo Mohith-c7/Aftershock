@@ -164,3 +164,21 @@ def test_database_uses_wal_and_tolerates_concurrent_writers(tmp_path):
 def test_settings_replace_keeps_other_fields(tmp_path):
     s = replace(_settings(tmp_path), max_daily_cost=1.0)
     assert s.max_daily_cost == 1.0 and s.model == "m"
+
+
+def test_watcher_counts_rules_waiting_for_review(tmp_path, monkeypatch):
+    store, llm = Store(tmp_path / "db"), FakeLLM()
+    _wire(monkeypatch, store, llm, ["GHSA-a"])
+
+    def hunt_review(adv, st, settings, llm_):
+        r = Rule(adv.id, "r", "python", "rules: []", status="review")
+        st.save_rule(r)
+        return [r]
+    monkeypatch.setattr(watch, "hunt", hunt_review)
+    rep = watch.poll_once(store, _settings(tmp_path), llm, ["PyPI"], ["some/target"])
+    assert rep.rules_review == 1 and rep.rules_validated == 0 and rep.new_findings == []
+    sent = {}
+    monkeypatch.setattr(watch.httpx, "post", lambda url, json, timeout: (
+        sent.update(json), httpx.Response(200, request=httpx.Request("POST", url)))[1])
+    watch.notify("https://hooks.example/x", rep, {})
+    assert "wait for review" in sent["text"] and sent["rules_review"] == 1

@@ -143,7 +143,7 @@ class Rule:
     rule_id: str
     language: str
     yaml: str
-    status: str = "draft"  # draft | validated | rejected
+    status: str = "draft"  # draft | validated | review (passed, but flagged as broad) | rejected
     rounds: int = 0  # LLM rounds used (1 = first try)
     explanation: str = ""  # LLM's description of the vulnerable pattern
     validation: ValidationResult | None = None

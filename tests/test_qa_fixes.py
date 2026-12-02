@@ -155,6 +155,8 @@ def test_rule_status_rules(tmp_path):
     assert store.set_rule_status(good, "validated")
     with pytest.raises(ValueError, match="passed validation"):
         store.set_rule_status(bad, "validated")
+    with pytest.raises(ValueError, match="breadth check flagged"):
+        store.set_rule_status(good, "review")  # nothing flagged it
     assert store.set_rule_status(999, "rejected") is False
 
 
@@ -233,3 +235,61 @@ def test_scan_stores_code_context(tmp_path):
     ctx = _json.loads(scan.code_context(src, 5, 5))
     assert ctx["start"] == 2 and ctx["lines"][0] == "line2" and ctx["lines"][-1] == "line8"
     assert scan.code_context(tmp_path / "missing.py", 1, 1) == ""
+
+
+# ---- B-01: rules the breadth check flags wait for review ---------------------------------------
+
+def _broad_rule(status="validated", matches=3):
+    v = ValidationResult(**{**PASSED.__dict__, "fixed_repo_matches": matches,
+                            "fixed_repo_locations": ["lib/x.py:1"] * matches})
+    return Rule("GHSA-a", "x", "python", RULE_YAML, status=status, validation=v)
+
+
+def test_flagged_rules_are_held_for_review():
+    assert pipeline.settle_review(_broad_rule()).status == "review"
+    assert pipeline.settle_review(_broad_rule(matches=0)).status == "validated"
+    clean = Rule("GHSA-a", "x", "python", RULE_YAML, status="validated", validation=PASSED)
+    assert pipeline.settle_review(clean).status == "validated"  # breadth not run: nothing to review
+    assert pipeline.settle_review(_broad_rule(status="draft")).status == "draft"
+
+
+def test_review_rules_are_not_scanned_or_exported(tmp_path, monkeypatch):
+    store = _home(tmp_path, monkeypatch)
+    rule = _broad_rule(status="review")
+    store.save_rule(rule)
+    res = _invoke("scan", str(tmp_path))
+    assert res.exit_code == 1 and "No validated rules" in res.output
+    pack = yaml.safe_load(build_rule_pack(store.list_rules(), {}))
+    assert pack == {"rules": []}
+
+
+def test_review_rule_command(tmp_path, monkeypatch):
+    store = _home(tmp_path, monkeypatch)
+    rid = store.save_rule(_broad_rule(status="review"))
+    failed = store.save_rule(Rule("GHSA-a", "y", "python", RULE_YAML, status="rejected",
+                                  validation=ValidationResult(syntax_ok=True)))
+    res = _invoke("rules", "--status", "review")
+    assert "needs review" in res.output and f"review-rule {rid} accept" in res.output
+    res = _invoke("review-rule", str(rid), "accept")
+    assert res.exit_code == 0 and "[validated]" in res.output
+    assert store.get_rule(rid).status == "validated"
+    assert _invoke("review-rule", str(rid), "reject").exit_code == 0 and store.get_rule(rid).status == "rejected"
+    res = _invoke("review-rule", str(failed), "accept")
+    assert res.exit_code == 1 and "passed validation" in res.output
+    assert _invoke("review-rule", "999", "accept").exit_code == 1
+    assert _invoke("review-rule", str(rid), "maybe").exit_code == 2
+
+
+def test_v3_database_moves_flagged_rules_to_review(tmp_path):
+    import json as _json
+
+    db = tmp_path / "v3.db"
+    store = Store(db)
+    broad = store.save_rule(_broad_rule())  # saved as validated, as the previous release did
+    clean = store.save_rule(Rule("GHSA-a", "z", "python", RULE_YAML, status="validated", validation=PASSED))
+    store.conn.execute("PRAGMA user_version = 3")
+    store.conn.commit()
+    store.close()
+    store = Store(db)
+    assert store.get_rule(broad).status == "review" and store.get_rule(clean).status == "validated"
+    assert _json.loads(store.conn.execute("SELECT validation FROM rules WHERE id = ?", (broad,)).fetchone()[0])
