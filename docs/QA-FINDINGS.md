@@ -1,0 +1,76 @@
+# QA Findings — end-to-end run, 2026-12-02
+
+Principal-QA pass over a real end-to-end run on Windows 11, Python 3.12, Semgrep 1.186.0,
+model `claude-opus-5-5`, fresh data dir (`AFTERSHOCK_HOME=D:/Aftershock-e2e-data`).
+
+## What was exercised
+
+| Area | Result |
+|---|---|
+| `doctor` (env file, Semgrep, git, data dir, key + model check) | pass |
+| `ingest GHSA-xc3p-ff3m-f46v` (OSV, 2 fix commits, aliases) | pass |
+| `hunt` with Claude: rule validated in 1 round (pre 1 / post 0 / renamed 1), 45 s | pass |
+| `scan` local folder + `flask-cors@3.0.8` (flagged line 178) + `@3.0.9` (clean), SARIF | pass |
+| Re-scan does not duplicate findings | pass |
+| `export` pack runs unchanged in plain `semgrep --config` (1 result, 0 errors) | pass |
+| CLI error paths: unknown rule/finding/advisory, bad status, bad ecosystem, missing path | mostly pass (see QA-02) |
+| Dashboard: overview, advisories, rules, rule detail, findings, filters, confirm, dismiss | pass (see UI items) |
+| Dashboard security: cross-site POST → 403, `Origin: null` → 403, foreign Host → 400, bad status → 400, unknown id → 404, `next=` redirect stays local, HTML in query params escaped | pass |
+| Dashboard exports: rule pack YAML and SARIF (dismissed finding excluded) | pass |
+| `watch` first run (records cursor for PyPI and npm, processes nothing) | pass |
+
+## Findings
+
+Severity: **High** = security or wrong results · **Medium** = broken flow, crash, misleading
+output · **Low** = polish.
+
+> **Status: all 18 fixed** (regression tests in `tests/test_qa_fixes.py` and `tests/test_web.py`).
+> QA-01 `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'`, nosniff, referrer and no-store
+> headers on every response · QA-02 missing files are usage errors · QA-03 status and triage share one
+> column right after the advisory, the code snippet sits under its location, ids never wrap · QA-04 HTML error pages · QA-05 token
+> line shows total input incl. cache and an estimated cost · QA-06 `(new)` / `(known)` / triage tag
+> per finding and `--fail-on-new` · QA-07 breadth check over the whole repo at the fix commit,
+> warning in CLI and dashboard · QA-08 rules record their fix commit (DB schema v2, migrated in
+> place); rule page shows near-fix, rename coverage, target errors · QA-09 busy port detected with a
+> hint · QA-10 SDK request logs only with `-v` · QA-11 4 KB form limit (413) · QA-12 local targets
+> labelled `name#hash` · QA-13 id format checked before any request, clearer messages · QA-14 HEAD
+> on every page, `/healthz` · QA-15 counts inside the links, `aria-label` · QA-16 internal advisory
+> page; rules can be retired / re-enabled (only rules that passed validation) · QA-17 only https
+> links on well-known hosts survive export; CWE normalised to a list · QA-18 `pytest -n auto`
+> (pytest-xdist) locally and in CI: the offline suite went from 36 min (serial, under load) to ~6 min.
+>
+> **Upgrade notes.** The database moves to schema v2 automatically on first use (rules created
+> earlier show "validated against: not recorded"). Local folders scanned before this change were
+> labelled by absolute path; under the new `name#hash` label their findings are reported once more
+> as new (triage them again or ignore the old rows). The `INFO HTTP Request` leak came from the
+> SDK's `httpx2` logger, which is now quiet unless `-v` is given.
+
+| ID | Sev | Area | Finding | How to reproduce | Suggested fix |
+|---|---|---|---|---|---|
+| QA-01 | High | Dashboard security | **Clickjacking.** No `X-Frame-Options` / `Content-Security-Policy`. A malicious page can frame `http://127.0.0.1:8000` and trick the user into clicking Confirm/Dismiss; the click comes from the framed page itself, so the same-origin check passes. | `curl -D - http://127.0.0.1:8000/findings` → only `server` and `content-type` headers. | Middleware adding `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`. |
+| QA-02 | Medium | CLI | Raw Python traceback (`FileNotFoundError`) for a missing input file in `bench <seeds>` and `watch --targets <file>`. | `aftershock bench D:/none.txt` | `typer.Argument/Option(exists=True, dir_okay=False)` like `add-rule`. |
+| QA-03 | Medium | Dashboard UI | Findings table overflows at ~800 px: Triage buttons are off-screen behind a horizontal scrollbar; the advisory id wraps onto 4 lines. | Open `/findings` in a narrow window. | `white-space: nowrap` on ids, let the snippet column shrink/wrap, keep Triage visible (or stack per row on small screens). |
+| QA-04 | Medium | Dashboard UI | Error pages are raw JSON (`{"detail":"rule not found"}`, a pydantic 422 dump for `/rules/abc`, `{"detail":"Not Found"}`). | Open `/rules/999`, `/rules/abc`, `/nope`. | Exception handlers that render an HTML error page with the normal nav. |
+| QA-05 | Medium | CLI / cost | Token line is misleading: `tokens: 4 in / 1089 out, cache read 0 / write 7476` — "4 in" leaves out the 7 476 cached input tokens. No cost estimate. | `aftershock hunt GHSA-xc3p-ff3m-f46v` | Show total input (uncached + cache read + cache write) and an estimated $ cost per run. |
+| QA-06 | Medium | CLI / CI | `scan` does not say which findings are new vs already known; a re-scan prints the same "1 finding(s)". `--fail-on-findings` fails on findings already *confirmed* in an earlier run. | Scan the same target twice. | Mark `(new)` / `(known: confirmed)` in output; add `--fail-on-new` (baseline mode, ties to roadmap item 1). |
+| QA-07 | Medium | Rule quality | The Claude rule's sinks are broad: any `re.match/re.search/re.fullmatch(…, request.path)` or `fnmatch(request.path, …)` without unquote/normpath is flagged. Likely noisy on real apps that match paths for routing/logging. | Read `aftershock show-rule 1`. | Negative corpus check (roadmap item); surface a "breadth" warning on rules whose sinks are stdlib-generic. |
+| QA-08 | Medium | Traceability | Neither `hunt` output nor the rule page says **which fix commit** the rule was validated against (advisory has 2). The rule page also doesn't show the P1 validation details (near-fix count, rename-check coverage, target errors). | `aftershock hunt …`; open `/rules/1`. | Store the commit sha on the rule; show it and the extra validation fields in CLI and dashboard. |
+| QA-09 | Medium | Dashboard ops | `serve` on a busy port: uvicorn error, exit code 3, no friendly hint. | Run `aftershock serve --port 8765` twice. | Check the port first; "port 8765 is in use, try --port 8766". |
+| QA-10 | Low | Logging | `INFO HTTP Request: GET https://api.anthropic.com/v1/models/...` leaks into `doctor` output despite httpx logging being set to WARNING. | `aftershock doctor` | Find which logger emits it (SDK client created before logging config?) and silence it unless `-v`. |
+| QA-11 | Low | Dashboard robustness | No request body size limit: a 20 MB POST to `/findings/{id}/status` is read fully into memory. | `curl -X POST --data-binary @20mb.txt …/findings/1/status` | Reject bodies > 4 KB (form has two short fields). |
+| QA-12 | Low | Privacy | Local scan targets are labelled with the absolute path (`C:\Users\HP\AppData\Local\Temp\e2e-app`) in the DB, dashboard and SARIF `properties.target` — leaks user names when SARIF is shared. | `aftershock scan <local dir> --sarif x.sarif` | Default label to the folder name (or repo remote); add `--label`. |
+| QA-13 | Low | CLI messages | `ingest notanid` says "not found" (no id-format check); `hunt` for an unknown id says "no advisory or no fix commit" (ambiguous); `findings --status confirmed` with no rows prints nothing; "No validated rules yet - run `aftershock hunt` first." should also mention `add-rule`. | Commands as written. | Validate id format; separate messages; print "No findings."; mention both commands. |
+| QA-14 | Low | Dashboard ops | `HEAD /` returns 405 and there is no health endpoint (uptime checks, reverse proxies). | `curl -I http://127.0.0.1:8000/` | Allow HEAD on GET routes; add `/healthz`. |
+| QA-15 | Low | Accessibility | Overview count badges sit outside their links, so screen readers announce "draft" without the number. | Inspect `/` accessibility tree. | Put the count inside the link or add `aria-label`. |
+| QA-16 | Low | Dashboard | Advisory ids link straight to osv.dev; there is no internal advisory page (fix commits, rules, findings for one advisory). Rules can't be rejected/retired from the UI. | Click an advisory id. | Internal `/advisories/{id}`; rule status actions (ties to roadmap "rule lifecycle"). |
+| QA-17 | Low | Export trust | LLM-written `metadata.references` URLs are exported into the rule pack as-is (unverified links). `metadata.cwe` arrives as a string. | `aftershock export`; read the pack. | Keep only references from the advisory + an allowlist of hosts; normalise `cwe` to a list. |
+| QA-18 | Low | Test suite | Full offline suite took 36 min locally, two Semgrep calls hit the 300 s timeout when the machine was busy (both pass alone in 16 s). | `pytest -m "not network"` while another Semgrep job runs. | Lower per-test timeouts, share Semgrep results across tests, consider `pytest-xdist`; mark slow tests. |
+
+## Not covered by this run (test next)
+
+- Live `hunt` on a **JavaScript/TypeScript** advisory, and a live advisory that needs the repair loop or ends with no valid rule.
+- `watch` processing a real new advisory end to end (only the first-run cursor path was run).
+- The GitHub Action (`action.yml`) in a real repository with code scanning.
+- NVD fallback for advisories without OSV fix commits.
+- Two Aftershock processes using the same database at once (watcher + dashboard).
+- Performance on a large repository (scan time, memory).

@@ -13,7 +13,7 @@ from .config import Settings
 from .db import Store
 from .generate import generate_rule, group_by_language, select_files
 from .llm import LLM
-from .models import Advisory, Rule
+from .models import Advisory, FixCommit, Rule
 from .sources import nvd, osv
 
 log = logging.getLogger("aftershock")
@@ -54,8 +54,12 @@ def ingest(vuln_id: str, store: Store, settings: Settings) -> Advisory | None:
     return adv
 
 
-def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits: int = MAX_COMMITS) -> list[Rule]:
-    """Generate (and validate) rules for an advisory's fix commits. Returns every rule produced."""
+def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits: int = MAX_COMMITS,
+         breadth: bool | None = None) -> list[Rule]:
+    """Generate (and validate) rules for an advisory's fix commits. Returns every rule produced.
+    `breadth` (default: settings.breadth_check) also runs each validated rule over the whole
+    repository at the fix commit, see breadth_check()."""
+    breadth = settings.breadth_check if breadth is None else breadth
     rules: list[Rule] = []
     with _client(settings) as client:
         for commit in adv.fix_commits[:max_commits]:
@@ -72,6 +76,9 @@ def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits:
                 continue
             for language, lang_files in group_by_language(files).items():
                 result = generate_rule(llm, adv, diff, lang_files, language, settings.max_repair_rounds)
+                result.rule.commit_url = commit.url
+                if result.rule.status == "validated" and breadth:
+                    breadth_check(result.rule, commit, settings)
                 store.save_rule(result.rule)
                 if result.rule.status == "validated":
                     _write_rule_file(result.rule, settings.rules_dir)
@@ -79,6 +86,36 @@ def hunt(adv: Advisory, store: Store, settings: Settings, llm: LLM, max_commits:
             if any(r.status == "validated" for r in rules):
                 break  # one validated rule set per advisory is enough
     return rules
+
+
+MAX_BREADTH_LOCATIONS = 20
+
+
+def breadth_check(rule: Rule, commit: FixCommit, settings: Settings) -> None:
+    """Run a validated rule over the whole repository *at the fix commit* and record the matches
+    on its validation result. The fix removed the bug, so every match there is either another
+    unfixed instance or a sign that the rule is too broad - worth a human look either way.
+    Problems (git, Semgrep) are logged and leave the check marked as not run."""
+    from .scan import resolve_target
+    from .semgrep import SemgrepError, run_semgrep
+
+    if rule.validation is None:
+        return
+    try:
+        root, _ = resolve_target(f"{commit.owner}/{commit.repo}@{commit.sha}", settings.cache_dir)
+        matches = run_semgrep(rule.yaml, [root], timeout=900)
+    except (ValueError, OSError, SemgrepError) as e:
+        log.warning("breadth check skipped for %s: %s", rule.rule_id, e)
+        return
+    locations = []
+    for m in matches:
+        try:
+            rel = Path(m.path).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = Path(m.path).as_posix()
+        locations.append(f"{rel}:{m.start_line}")
+    rule.validation.fixed_repo_matches = len(matches)
+    rule.validation.fixed_repo_locations = locations[:MAX_BREADTH_LOCATIONS]
 
 
 def _write_rule_file(rule: Rule, rules_dir: Path) -> Path:

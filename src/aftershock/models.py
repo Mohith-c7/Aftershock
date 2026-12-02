@@ -94,6 +94,10 @@ class ValidationResult:
     # rule's fault, so it is not sent to the LLM as something to repair.
     target_error: str = ""
     pre_locations: list[str] = field(default_factory=list)  # "path:line" of pre-fix matches
+    # Breadth check: matches in the whole repository at the fix commit (-1 = not run). The fix
+    # removed the bug, so matches there are either unfixed variants or a rule that is too broad.
+    fixed_repo_matches: int = -1
+    fixed_repo_locations: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -144,6 +148,7 @@ class Rule:
     explanation: str = ""  # LLM's description of the vulnerable pattern
     validation: ValidationResult | None = None
     id: int | None = None  # database id
+    commit_url: str = ""  # fix commit the rule was validated against
 
 
 @dataclass

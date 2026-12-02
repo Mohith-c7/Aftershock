@@ -1,17 +1,19 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge %}
+{% from "_macros.html" import badge, advisory_link %}
 {% block title %}Rule {{ rule.rule_id }}{% endblock %}
 {% block content %}
 <p><a href="/rules">&larr; Rules</a></p>
 <h1>{{ rule.rule_id }} {{ badge(rule.status) }}</h1>
 <dl>
-  <dt>Advisory</dt><dd><a href="{{ osv_link(rule.advisory_id) }}">{{ rule.advisory_id }}</a>
+  <dt>Advisory</dt><dd>{{ advisory_link(rule.advisory_id) }}
     {% if advisory %}&middot; {{ advisory.package }} ({{ advisory.ecosystem }}){% if advisory.cwe_ids %} &middot; {{ advisory.cwe_ids|join(", ") }}{% endif %}{% endif %}</dd>
   {% if advisory and advisory.summary %}<dt>Summary</dt><dd>{{ advisory.summary }}</dd>{% endif %}
-  <dt>Fix commits</dt><dd>
-    {% if advisory and advisory.fix_commits %}
-      {% for c in advisory.fix_commits %}<div><a href="{{ c.url }}">{{ c.url }}</a></div>{% endfor %}
-    {% else %}<span class="muted">unknown</span>{% endif %}</dd>
+  <dt>Validated against</dt><dd>
+    {% if rule.commit_url %}<a href="{{ rule.commit_url }}">{{ rule.commit_url }}</a>
+    {% else %}<span class="muted">not recorded (rule created before Aftershock tracked it)</span>{% endif %}</dd>
+  {% set others = advisory.fix_commits|rejectattr("url", "equalto", rule.commit_url)|list if advisory else [] %}
+  {% if others %}<dt>{{ "Other fix commits" if rule.commit_url else "Advisory fix commits" }}</dt><dd>
+    {% for c in others %}<div><a href="{{ c.url }}">{{ c.url }}</a></div>{% endfor %}</dd>{% endif %}
   <dt>Language</dt><dd>{{ rule.language }}</dd>
   <dt>LLM rounds</dt><dd>{{ rule.rounds }}</dd>
 </dl>
@@ -24,13 +26,30 @@
   <tr><td>Syntax</td><td>&ndash;</td><td>valid</td><td>{{ badge("pass" if v.syntax_ok else "fail") }}</td></tr>
   <tr><td>Pre-fix (vulnerable)</td><td>{{ v.matches_before }}</td><td>&gt; 0</td><td>{{ badge("pass" if v.matches_before > 0 else "fail") }}</td></tr>
   <tr><td>Post-fix (fixed)</td><td>{{ v.matches_after }}</td><td>0</td><td>{{ badge("pass" if v.matches_after == 0 else "fail") }}</td></tr>
-  <tr><td>Mutant (renamed identifiers)</td><td>{{ v.matches_mutant }}</td><td>&gt; 0</td><td>{{ badge("pass" if v.matches_mutant > 0 else "fail") }}</td></tr>
+  {% if v.near_fix >= 0 %}<tr><td>Pre-fix matches near the changed lines</td><td>{{ v.near_fix }}</td><td>&gt; 0</td><td>{{ badge("pass" if v.near_fix > 0 else "fail") }}</td></tr>{% endif %}
+  <tr><td>Mutant (renamed identifiers)</td><td>{{ v.matches_mutant }}</td><td>&gt; 0</td><td>{% if v.mutant_checked %}{{ badge("pass" if v.matches_mutant > 0 and not v.mutant_missed else "fail") }}{% else %}<span class="muted" title="renaming changed nothing or produced unparseable code">not checked</span>{% endif %}</td></tr>
+  {% if v.fixed_repo_matches >= 0 %}<tr><td>Breadth: whole repo at the fix commit</td><td>{{ v.fixed_repo_matches }}</td><td>0 ideally</td><td>{{ badge("pass" if v.fixed_repo_matches == 0 else "draft") }}</td></tr>{% endif %}
   <tr><th>Overall</th><td colspan="2">{{ v.explain() }}</td><td>{{ badge("pass" if v.passed else "fail") }}</td></tr>
 </table>
 {% if v.error %}<pre>{{ v.error }}</pre>{% endif %}
+{% if v.target_error %}<p class="warn">Some target files could not be analysed: {{ v.target_error }}</p>{% endif %}
+{% if v.mutant_missed %}<p class="warn">Lost after renaming identifiers: {{ v.mutant_missed|join(", ") }}</p>{% endif %}
+{% if v.pre_locations %}<p class="muted">Pre-fix matches: {{ v.pre_locations|join(", ") }}</p>{% endif %}
+{% if v.fixed_repo_matches > 0 %}<div class="warn">This rule also matches {{ v.fixed_repo_matches }} place(s) in the repository
+  <em>after</em> the fix. Those are either more unfixed instances or signs that the rule is too broad - review them before relying on it:
+  <ul>{% for loc in v.fixed_repo_locations %}<li><code>{{ loc }}</code></li>{% endfor %}</ul></div>{% endif %}
 {% else %}
 <p class="muted">Not validated yet.</p>
 {% endif %}
+
+<h2>Status</h2>
+{% if rule.status == "validated" %}
+<form class="inline" method="post" action="/rules/{{ rule.id }}/status"><input type="hidden" name="status" value="rejected">
+  <button type="submit">Retire this rule</button></form> <span class="muted">Retired rules are no longer used by scans or exports.</span>
+{% elif rule.status == "rejected" and v and v.passed %}
+<form class="inline" method="post" action="/rules/{{ rule.id }}/status"><input type="hidden" name="status" value="validated">
+  <button type="submit">Re-enable this rule</button></form>
+{% else %}<p class="muted">This rule did not pass validation, so it cannot be enabled.</p>{% endif %}
 
 <h2>Explanation</h2>
 {% if rule.explanation %}<p style="white-space:pre-wrap">{{ rule.explanation }}</p>{% else %}<p class="muted">None.</p>{% endif %}

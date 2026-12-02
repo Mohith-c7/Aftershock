@@ -8,7 +8,7 @@
   <tr><th>ID</th><th>Package</th><th>Ecosystem</th><th>CWE</th><th>Fix commits</th><th>Rules</th></tr>
   {% for a in advisories %}
   <tr>
-    <td><a href="{{ osv_link(a.id) }}">{{ a.id }}</a>
+    <td><a class="nowrap" href="/advisories/{{ a.id|urlencode }}">{{ a.id }}</a>
       {% if a.aliases %}<div class="muted">{{ a.aliases|join(", ") }}</div>{% endif %}
       {% if a.summary %}<div>{{ a.summary }}</div>{% endif %}</td>
     <td>{{ a.package }}</td>

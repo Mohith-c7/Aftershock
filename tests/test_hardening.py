@@ -181,6 +181,6 @@ def test_cli_scan_hides_dismissed_from_output_and_sarif(tmp_path, monkeypatch):
     out = tmp_path / "out.sarif"
     res = CliRunner().invoke(cli.app, ["scan", "t", "--sarif", str(out)])
     assert res.exit_code == 0, res.output
-    assert "1 finding(s) (1 dismissed, hidden)" in res.output
+    assert "1 finding(s) (0 new, 1 dismissed, hidden)" in res.output
     assert "b.py" not in out.read_text(encoding="utf-8")
     assert "a.py" in out.read_text(encoding="utf-8")

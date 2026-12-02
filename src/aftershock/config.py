@@ -37,6 +37,7 @@ class Settings:
     model: str
     max_repair_rounds: int
     github_token: str | None
+    breadth_check: bool = True  # run validated rules over the whole repo at the fix commit
     user_agent: str = "aftershock/0.1 (+https://github.com/Mohith-c7/Aftershock)"
 
     @property
@@ -111,6 +112,7 @@ def get_settings() -> Settings:
         model=os.environ.get("AFTERSHOCK_MODEL", "claude-opus-5-5"),
         max_repair_rounds=_int_env("AFTERSHOCK_MAX_REPAIRS", 3, 0, 10),
         github_token=os.environ.get("GITHUB_TOKEN") or None,
+        breadth_check=os.environ.get("AFTERSHOCK_BREADTH_CHECK", "1").strip().lower() not in ("0", "false", "no"),
     )
     for d in (s.data_dir, s.cache_dir, s.rules_dir):
         d.mkdir(parents=True, exist_ok=True)

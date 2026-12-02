@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -15,6 +16,22 @@ from aftershock.semgrep import check_rule_policy
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 INFORMATION_URI = "https://github.com/Mohith-c7/Aftershock"
 OSV_URL = "https://osv.dev/vulnerability/{}"
+
+# Reference links an LLM-written rule may carry into the pack; anything else is dropped (links in
+# a shared rule pack are clicked by other people, so they must point at well-known sources).
+TRUSTED_REFERENCE_HOSTS = (
+    "github.com", "osv.dev", "nvd.nist.gov", "cve.org", "www.cve.org", "cwe.mitre.org",
+    "owasp.org", "cheatsheetseries.owasp.org", "security.snyk.io", "pypi.org", "www.npmjs.com",
+)
+
+
+def _trusted_reference(url: object) -> bool:
+    if not isinstance(url, str):
+        return False
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(host == h or host.endswith("." + h) for h in TRUSTED_REFERENCE_HOSTS)
+
 
 _SEVERITY_LEVELS = {
     "CRITICAL": "error",
@@ -76,13 +93,13 @@ def _enrich(sem_rule: dict, rule: Rule, advisory: Advisory | None) -> dict:
         "fix_commits": commit_urls,
         "validation": _validation_meta(rule),
     }
-    cwes = _as_list(meta.get("cwe"))
-    for cwe in adv.cwe_ids:
-        norm = normalize_cwe(cwe)
+    cwes: list[str] = []
+    for cwe in [*_as_list(meta.get("cwe")), *adv.cwe_ids]:
+        norm = normalize_cwe(str(cwe).split(":")[0])  # "CWE-22: Path Traversal" -> "CWE-22"
         if norm not in cwes:
             cwes.append(norm)
     meta["cwe"] = cwes
-    refs = _as_list(meta.get("references"))
+    refs = [r.strip() for r in _as_list(meta.get("references")) if _trusted_reference(r)]
     for ref in [osv_link(adv.id), *commit_urls]:
         if ref not in refs:
             refs.append(ref)

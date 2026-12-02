@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Error {{ status }}{% endblock %}
+{% block content %}
+<h1>{{ status }} &middot; {% if status == 404 %}Not found{% elif status == 400 %}Bad request{% elif status == 413 %}Too large{% else %}Error{% endif %}</h1>
+<p>{{ message }}</p>
+<p><a href="/">&larr; Back to the overview</a></p>
+{% endblock %}

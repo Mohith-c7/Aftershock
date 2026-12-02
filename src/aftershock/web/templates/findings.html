@@ -1,33 +1,11 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge, filters %}
+{% from "_macros.html" import filters, findings_table %}
 {% block title %}Findings{% endblock %}
 {% block content %}
 <h1>Findings <span class="muted">({{ findings|length }})</span></h1>
 {{ filters("/findings", status, statuses) }}
 {% if findings %}
-<table>
-  <tr><th>#</th><th>Advisory</th><th>Target</th><th>Location</th><th>Snippet</th><th>Status</th><th>Triage</th></tr>
-  {% for f in findings %}
-  <tr>
-    <td>{{ f.id }}</td>
-    <td><a href="{{ osv_link(f.advisory_id) }}">{{ f.advisory_id }}</a>
-      <div class="muted"><a href="/rules/{{ f.rule_db_id }}">rule #{{ f.rule_db_id }}</a></div></td>
-    <td>{{ f.target }}</td>
-    <td><code>{{ f.path }}:{{ f.start_line }}{% if f.end_line != f.start_line %}-{{ f.end_line }}{% endif %}</code></td>
-    <td><pre>{{ f.snippet }}</pre></td>
-    <td>{{ badge(f.status) }}</td>
-    <td>
-      {% for s in statuses if s != f.status %}
-      <form class="inline" method="post" action="/findings/{{ f.id }}/status">
-        <input type="hidden" name="status" value="{{ s }}">
-        <input type="hidden" name="next" value="{{ here }}">
-        <button type="submit">{{ labels[s] }}</button>
-      </form>
-      {% endfor %}
-    </td>
-  </tr>
-  {% endfor %}
-</table>
+{{ findings_table(findings, statuses, labels, here) }}
 {% else %}
 <p class="muted">No findings{% if status %} with status {{ status }}{% endif %}.</p>
 {% endif %}

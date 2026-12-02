@@ -1,15 +1,15 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge %}
+{% from "_macros.html" import badge, advisory_link %}
 {% block title %}Overview{% endblock %}
 {% block content %}
 <h1>Overview</h1>
 <div class="cards">
   <div class="card"><div class="muted">Advisories</div><div class="num"><a href="/advisories">{{ n_advisories }}</a></div></div>
   <div class="card"><div class="muted">Rules ({{ n_rules }})</div>
-    {% for s, n in rule_counts.items() %}<div><a href="/rules?status={{ s }}">{{ badge(s) }}</a> {{ n }}</div>{% endfor %}
+    {% for s, n in rule_counts.items() %}<div><a href="/rules?status={{ s }}" aria-label="{{ n }} {{ s }} rules">{{ badge(s) }} {{ n }}</a></div>{% endfor %}
   </div>
   <div class="card"><div class="muted">Findings ({{ n_findings }})</div>
-    {% for s, n in finding_counts.items() %}<div><a href="/findings?status={{ s }}">{{ badge(s) }}</a> {{ n }}</div>{% endfor %}
+    {% for s, n in finding_counts.items() %}<div><a href="/findings?status={{ s }}" aria-label="{{ n }} {{ s }} findings">{{ badge(s) }} {{ n }}</a></div>{% endfor %}
   </div>
 </div>
 
@@ -20,8 +20,8 @@
   {% for f in recent %}
   <tr>
     <td>{{ f.id }}</td>
-    <td><a href="{{ osv_link(f.advisory_id) }}">{{ f.advisory_id }}</a></td>
-    <td>{{ f.target }}</td>
+    <td>{{ advisory_link(f.advisory_id) }}</td>
+    <td class="wrap">{{ f.target }}</td>
     <td><code>{{ f.path }}:{{ f.start_line }}</code></td>
     <td>{{ badge(f.status) }}</td>
   </tr>

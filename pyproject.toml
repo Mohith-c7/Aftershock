@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 web = ["fastapi>=0.110", "uvicorn>=0.29", "jinja2>=3.1"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-xdist>=3.5"]
 
 [project.scripts]
 aftershock = "aftershock.cli:app"
@@ -34,3 +34,4 @@ aftershock = ["web/templates/*.html"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["network: test needs internet access"]
+# `pytest -n auto` runs the suite in parallel (Semgrep-heavy tests dominate the runtime)

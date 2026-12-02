@@ -8,3 +8,35 @@
   {% for s in statuses %}<a href="{{ base }}?status={{ s }}" class="{{ 'active' if current == s }}">{{ s }}</a>{% endfor %}
 </p>
 {%- endmacro %}
+
+{% macro advisory_link(advisory_id) -%}
+<a class="nowrap" href="/advisories/{{ advisory_id|urlencode }}">{{ advisory_id }}</a>
+{%- endmacro %}
+
+{% macro findings_table(findings, statuses, labels, here) -%}
+<div class="scroll">
+<table class="findings">
+  <tr><th>#</th><th>Advisory</th><th>Status &amp; triage</th><th>Location &amp; code</th><th>Target</th></tr>
+  {% for f in findings %}
+  <tr>
+    <td>{{ f.id }}</td>
+    <td>{{ advisory_link(f.advisory_id) }}
+      <div class="muted"><a href="/rules/{{ f.rule_db_id }}">rule #{{ f.rule_db_id }}</a></div></td>
+    <td class="nowrap">{{ badge(f.status) }}
+      <div class="triage">
+      {% for s in statuses if s != f.status %}
+      <form class="inline" method="post" action="/findings/{{ f.id }}/status">
+        <input type="hidden" name="status" value="{{ s }}">
+        <input type="hidden" name="next" value="{{ here }}">
+        <button type="submit">{{ labels[s] }}</button>
+      </form>
+      {% endfor %}
+      </div></td>
+    <td class="loc"><code class="wrap">{{ f.path }}:{{ f.start_line }}{% if f.end_line != f.start_line %}-{{ f.end_line }}{% endif %}</code>
+      <pre class="snippet">{{ f.snippet }}</pre></td>
+    <td class="wrap">{{ f.target }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{%- endmacro %}

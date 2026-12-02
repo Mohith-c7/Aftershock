@@ -21,6 +21,15 @@
   th { background:var(--alt); font-weight:600; }
   pre { background:var(--alt); border:1px solid var(--border); border-radius:6px; padding:10px; overflow:auto; margin:0; font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; white-space:pre; }
   td pre { max-width:560px; max-height:220px; }
+  .scroll { overflow-x:auto; }
+  table.findings td.loc { min-width:16em; }
+  .triage { margin-top:4px; }
+  table.findings td pre.snippet { margin-top:4px; max-width:520px; max-height:120px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .nowrap { white-space:nowrap; }
+  .wrap { overflow-wrap:break-word; min-width:9em; }
+  code.wrap { min-width:0; overflow-wrap:anywhere; }
+  .warn { background:#fff8c5; border:1px solid #d4a72c; border-radius:6px; padding:8px 12px; }
+  @media (max-width: 720px) { main { padding:12px; } th, td { padding:4px 6px; } }
   code { font:12px ui-monospace,SFMono-Regular,Consolas,monospace; }
   .muted { color:var(--muted); }
   .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; border:1px solid transparent; white-space:nowrap; }

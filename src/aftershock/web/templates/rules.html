@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge, filters %}
+{% from "_macros.html" import badge, filters, advisory_link %}
 {% block title %}Rules{% endblock %}
 {% block content %}
 <h1>Rules <span class="muted">({{ rules|length }}){% if advisory %} for {{ advisory }}{% endif %}</span></h1>
@@ -11,12 +11,12 @@
   <tr>
     <td>{{ r.id }}</td>
     <td><a href="/rules/{{ r.id }}">{{ r.rule_id }}</a></td>
-    <td><a href="{{ osv_link(r.advisory_id) }}">{{ r.advisory_id }}</a></td>
+    <td>{{ advisory_link(r.advisory_id) }}</td>
     <td>{{ r.language }}</td>
     <td>{{ badge(r.status) }}</td>
     <td>{{ r.rounds }}</td>
     <td>{% if r.validation %}{{ r.validation.matches_before }} / {{ r.validation.matches_after }} / {{ r.validation.matches_mutant }}
-      {{ badge("pass" if r.validation.passed else "fail") }}{% else %}<span class="muted">not run</span>{% endif %}</td>
+      {{ badge("pass" if r.validation.passed else "fail") }}{% if r.validation.fixed_repo_matches > 0 %} <span class="badge b-draft" title="matches in the repository at the fix commit">broad? {{ r.validation.fixed_repo_matches }}</span>{% endif %}{% else %}<span class="muted">not run</span>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

@@ -12,6 +12,32 @@ from typing import Protocol
 
 import anthropic
 
+# USD per million tokens (input, output, cache read), Anthropic first-party API rates. Cache writes
+# cost ~1.25x input. Override with AFTERSHOCK_PRICE_PER_MTOK="in,out[,cache_read]" for other
+# models or platforms (Bedrock / Vertex price differently).
+PRICES_PER_MTOK = {
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-fable-5-2": (8.00, 40.00, 0.20),
+}
+CACHE_WRITE_MULTIPLIER = 1.25
+
+
+def price_for(model: str) -> tuple[float, float, float] | None:
+    import os
+
+    raw = os.environ.get("AFTERSHOCK_PRICE_PER_MTOK", "").strip()
+    if raw:
+        try:
+            parts = [float(x) for x in raw.split(",")]
+        except ValueError:
+            return None
+        if len(parts) == 2:
+            parts.append(parts[0] * 0.1)
+        return tuple(parts[:3]) if len(parts) >= 3 else None
+    return PRICES_PER_MTOK.get(model)
+
+
 MAX_TOKENS = 32_000  # room for adaptive thinking plus the rule; streamed, so no request timeout
 
 
@@ -60,6 +86,20 @@ class ClaudeLLM:
             if "fallback" not in str(e).lower():
                 raise
             return _final(self.client.messages.stream(**common))  # platform without fallbacks
+
+    @property
+    def total_input_tokens(self) -> int:
+        """Every input token billed: uncached + read from cache + written to cache."""
+        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
+
+    def estimated_cost(self) -> float | None:
+        """USD estimate for everything this client has used, or None if the price is unknown."""
+        price = price_for(self.model)
+        if price is None:
+            return None
+        p_in, p_out, p_read = price
+        return (self.input_tokens * p_in + self.output_tokens * p_out + self.cache_read_tokens * p_read
+                + self.cache_write_tokens * p_in * CACHE_WRITE_MULTIPLIER) / 1_000_000
 
     def _count(self, response) -> None:
         """Add up billed tokens. With a server-side fallback, top-level usage covers only the attempt

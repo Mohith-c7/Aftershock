@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .models import Advisory, Finding, FixCommit, Rule, ValidationResult
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS advisories (
     id          TEXT PRIMARY KEY,
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS rules (
     rounds      INTEGER NOT NULL DEFAULT 0,
     explanation TEXT NOT NULL DEFAULT '',
     validation  TEXT,                    -- ValidationResult as JSON
+    commit_url  TEXT NOT NULL DEFAULT '',  -- fix commit the rule was validated against
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS rules_by_advisory ON rules(advisory_id);
@@ -64,9 +65,19 @@ class Store:
                 f"v{SCHEMA_VERSION}); upgrade Aftershock or point AFTERSHOCK_HOME elsewhere"
             )
         self.conn.executescript(SCHEMA)
-        if version < SCHEMA_VERSION:  # future migrations go here, one `if version < N:` each
-            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            self.conn.commit()
+        if version < SCHEMA_VERSION:
+            self._migrate(version)
+
+    def _migrate(self, version: int) -> None:
+        """Upgrade an older database in place, one step per schema version."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(rules)")}
+        if version < 2 and "commit_url" not in cols:  # v2: rules remember their fix commit
+            self.conn.execute("ALTER TABLE rules ADD COLUMN commit_url TEXT NOT NULL DEFAULT ''")
+        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self.conn.commit()
+
+    def ping(self) -> bool:
+        return self.conn.execute("SELECT 1").fetchone()[0] == 1
 
     def close(self) -> None:
         self.conn.close()
@@ -113,14 +124,34 @@ class Store:
     def save_rule(self, rule: Rule) -> int:
         validation = json.dumps(asdict(rule.validation)) if rule.validation else None
         cur = self.conn.execute(
-            "INSERT INTO rules (advisory_id, rule_id, language, yaml, status, rounds, explanation, validation)"
-            " VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO rules (advisory_id, rule_id, language, yaml, status, rounds, explanation, validation,"
+            " commit_url) VALUES (?,?,?,?,?,?,?,?,?)",
             (rule.advisory_id, rule.rule_id, rule.language, rule.yaml, rule.status,
-             rule.rounds, rule.explanation, validation),
+             rule.rounds, rule.explanation, validation, rule.commit_url),
         )
         self.conn.commit()
         rule.id = cur.lastrowid
         return rule.id
+
+    def update_validation(self, rule: Rule) -> None:
+        """Store a rule's (extended) validation result after the fact, e.g. the breadth check."""
+        validation = json.dumps(asdict(rule.validation)) if rule.validation else None
+        self.conn.execute("UPDATE rules SET validation = ? WHERE id = ?", (validation, rule.id))
+        self.conn.commit()
+
+    def set_rule_status(self, rule_db_id: int, status: str) -> bool:
+        """Retire (reject) a rule, or re-enable one. Only a rule that passed validation can be
+        validated: a human can switch a rule off, never vouch for one that failed."""
+        if status not in ("validated", "rejected"):
+            raise ValueError(f"invalid rule status: {status}")
+        rule = self.get_rule(rule_db_id)
+        if rule is None:
+            return False
+        if status == "validated" and not (rule.validation and rule.validation.passed):
+            raise ValueError("only a rule that passed validation can be validated")
+        self.conn.execute("UPDATE rules SET status = ? WHERE id = ?", (status, rule_db_id))
+        self.conn.commit()
+        return True
 
     def get_rule(self, rule_db_id: int) -> Rule | None:
         row = self.conn.execute("SELECT * FROM rules WHERE id = ?", (rule_db_id,)).fetchone()
@@ -196,11 +227,14 @@ class Store:
         self.conn.commit()
         return out
 
-    def list_findings(self, status: str | None = None) -> list[Finding]:
-        sql, args = "SELECT * FROM findings", []
+    def list_findings(self, status: str | None = None, advisory_id: str | None = None) -> list[Finding]:
+        sql, args = "SELECT * FROM findings WHERE 1=1", []
         if status:
-            sql += " WHERE status = ?"
+            sql += " AND status = ?"
             args.append(status)
+        if advisory_id:
+            sql += " AND advisory_id = ?"
+            args.append(advisory_id)
         rows = self.conn.execute(sql + " ORDER BY id DESC", args).fetchall()
         return [_finding_from_row(r) for r in rows]
 
@@ -232,7 +266,7 @@ def _rule_from_row(row: sqlite3.Row) -> Rule:
     return Rule(
         id=row["id"], advisory_id=row["advisory_id"], rule_id=row["rule_id"], language=row["language"],
         yaml=row["yaml"], status=row["status"], rounds=row["rounds"], explanation=row["explanation"],
-        validation=validation,
+        validation=validation, commit_url=row["commit_url"] or "",
     )
 
 

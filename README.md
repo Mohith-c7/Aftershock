@@ -64,6 +64,7 @@ aftershock add-rule my-rule.yaml --advisory GHSA-xc3p-ff3m-f46v --commit 2fbd2b2
 # 3. Hunt for variants: local folders, owner/repo, owner/repo@tag or owner/repo@<commit sha>
 aftershock scan ./my-service corydolphin/flask-cors@3.0.8 --sarif findings.sarif
 aftershock scan . --fail-on-findings      # for CI: exit code 2 when there are findings
+aftershock scan . --fail-on-new           # for PRs: exit 2 only for findings not seen before
 
 # 4. Triage
 aftershock findings
@@ -119,13 +120,24 @@ aftershock bench examples/seeds.txt
 `doctor` · `ingest` · `hunt` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
 — see `aftershock <command> --help`.
 
-Exit codes: `0` success · `1` an error (bad input, network, a scan target that could not be
-fetched or scanned) · `2` findings were reported and `--fail-on-findings` was given.
+Exit codes: `0` success · `1` an error (network, a scan target that could not be fetched or
+scanned) · `2` usage error (bad advisory id, missing file) or findings reported with
+`--fail-on-findings` / `--fail-on-new`.
+
+Every new rule records the fix commit it was validated against, and (unless
+`AFTERSHOCK_BREADTH_CHECK=0` / `--no-breadth-check`) is run once over the whole repository *at the
+fix commit*: matches there are either more unfixed instances or a sign the rule is too broad, and
+are shown as a warning in the CLI and the dashboard. `hunt` and `bench` print tokens used and an
+estimated cost (first-party API prices; override with `AFTERSHOCK_PRICE_PER_MTOK`).
+
+Local scan targets are labelled `folder-name#hash` rather than by absolute path, so SARIF files
+you share don't contain your home directory.
 
 Findings are remembered per advisory, target, file and line. A finding whose code moved (lines
 added above it) keeps its triage status: it is matched to the earlier finding by its snippet.
-`aftershock serve` binds to 127.0.0.1 and refuses other Host headers and cross-site form posts;
-it has no login, so do not expose it on a shared network.
+`aftershock serve` binds to 127.0.0.1, refuses other Host headers and cross-site form posts, forbids
+framing (clickjacking), and has `/healthz` for uptime checks. Rules can be retired or re-enabled
+from their page. It has no login, so do not expose it on a shared network.
 
 ## Project layout
 ```

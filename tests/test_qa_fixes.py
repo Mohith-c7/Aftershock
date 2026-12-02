@@ -1,0 +1,210 @@
+"""Regression tests for docs/QA-FINDINGS.md (QA-01..QA-18; dashboard items live in test_web.py)."""
+
+import logging
+import socket
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from aftershock import cli, pipeline, scan
+from aftershock.config import Settings
+from aftershock.db import SCHEMA_VERSION, Store
+from aftershock.export import build_rule_pack
+from aftershock.llm import ClaudeLLM
+from aftershock.models import Advisory, FixCommit, Rule, ValidationResult
+
+RULE = {"id": "x", "message": "m", "severity": "ERROR", "languages": ["python"], "pattern": "eval(...)"}
+RULE_YAML = yaml.safe_dump({"rules": [RULE]}, sort_keys=False)
+PASSED = ValidationResult(syntax_ok=True, matches_before=1, matches_after=0, matches_mutant=1, near_fix=1)
+
+
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERSHOCK_HOME", str(tmp_path / "home"))
+    return Store(cli.get_settings().db_path)
+
+
+def _invoke(*args):
+    return CliRunner().invoke(cli.app, list(args))
+
+
+# ---- QA-02 / QA-13: clean CLI errors ----------------------------------------------------------
+
+@pytest.mark.parametrize("args", [["bench", "missing-seeds.txt"], ["watch", "--targets", "missing.txt"]])
+def test_missing_input_files_are_usage_errors(tmp_path, monkeypatch, args):
+    _home(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    res = _invoke(*args)
+    assert res.exit_code == 2 and "Traceback" not in res.output and "does not exist" in res.output
+
+
+@pytest.mark.parametrize("bad", ["notanid", "GHSA-nope-nope-nope", "../etc"])
+def test_advisory_ids_are_checked_before_any_network_call(tmp_path, monkeypatch, bad):
+    _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "ingest", lambda *a: pytest.fail("must not fetch"))
+    for cmd in ("ingest", "hunt"):
+        res = _invoke(cmd, bad)
+        assert res.exit_code == 2 and "doesn't look like an advisory id" in res.output
+
+
+def test_empty_findings_list_says_so(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    assert "No findings with status confirmed." in _invoke("findings", "--status", "confirmed").output
+
+
+def test_no_rules_message_mentions_add_rule(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    res = _invoke("scan", str(tmp_path))
+    assert res.exit_code == 1 and "add-rule" in res.output
+
+
+# ---- QA-05: token line and cost ------------------------------------------------------------------
+
+def test_token_line_counts_cached_input_and_estimates_cost(monkeypatch):
+    monkeypatch.delenv("AFTERSHOCK_PRICE_PER_MTOK", raising=False)
+    llm = ClaudeLLM("claude-opus-5-5", client=SimpleNamespace())
+    llm.input_tokens, llm.output_tokens, llm.cache_read_tokens, llm.cache_write_tokens = 4, 1_000, 0, 8_000
+    line = cli._token_line(llm)
+    assert "8,004 in (0 cache read, 8,000 cache write) / 1,000 out" in line
+    # 4*4 + 1000*20 + 8000*4*1.25 = 60_016 -> $0.06
+    assert "~$0.06" in line
+    monkeypatch.setenv("AFTERSHOCK_PRICE_PER_MTOK", "1,1,1")
+    assert llm.estimated_cost() == pytest.approx((4 + 1000 + 8000 * 1.25) / 1e6)
+    assert ClaudeLLM("some-future-model", client=SimpleNamespace()).estimated_cost() == pytest.approx(0.0)
+    monkeypatch.delenv("AFTERSHOCK_PRICE_PER_MTOK")
+    assert ClaudeLLM("some-future-model", client=SimpleNamespace()).estimated_cost() is None
+
+
+# ---- QA-06: new vs known in scan output, --fail-on-new ------------------------------------------
+
+def test_scan_marks_new_and_known_and_fail_on_new(tmp_path, monkeypatch):
+    store = _home(tmp_path, monkeypatch)
+    store.save_rule(Rule("GHSA-a", "x", "python", RULE_YAML, status="validated", validation=PASSED))
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "a.py").write_text("eval(x)\n", encoding="utf-8")
+    first = _invoke("scan", str(app), "--fail-on-new")
+    assert first.exit_code == 2 and "(1 new)" in first.output and "(new) eval(x)" in first.output
+    second = _invoke("scan", str(app), "--fail-on-new")
+    assert second.exit_code == 0 and "(0 new)" in second.output and "(known) eval(x)" in second.output
+    assert _invoke("scan", str(app), "--fail-on-findings").exit_code == 2
+
+
+# ---- QA-07 / QA-08: breadth check and fix-commit tracking --------------------------------------
+
+def test_breadth_check_records_matches_in_fixed_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "other.py").write_text("def f(x):\n    return eval(x)\n", encoding="utf-8")
+    (repo / "pkg" / "fixed.py").write_text("def g(x):\n    return int(x)\n", encoding="utf-8")
+    monkeypatch.setattr(scan, "resolve_target", lambda t, c: (repo, t))
+    rule = Rule("GHSA-a", "x", "python", RULE_YAML, status="validated",
+                validation=ValidationResult(**PASSED.__dict__))
+    settings = Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None)
+    pipeline.breadth_check(rule, FixCommit("o", "r", "a" * 40, "test"), settings)
+    assert rule.validation.fixed_repo_matches == 1
+    assert rule.validation.fixed_repo_locations == ["pkg/other.py:2"]
+
+
+def test_breadth_check_failure_leaves_check_unrun(tmp_path, monkeypatch):
+    def boom(t, c):
+        raise ValueError("git fetch failed")
+    monkeypatch.setattr(scan, "resolve_target", boom)
+    rule = Rule("GHSA-a", "x", "python", RULE_YAML, validation=ValidationResult(**PASSED.__dict__))
+    pipeline.breadth_check(rule, FixCommit("o", "r", "a" * 40, "test"),
+                           Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None))
+    assert rule.validation.fixed_repo_matches == -1
+
+
+def test_rule_output_names_commit_and_breadth(capsys):
+    v = ValidationResult(**{**PASSED.__dict__, "fixed_repo_matches": 7,
+                            "fixed_repo_locations": [f"f{i}.py:1" for i in range(7)]})
+    cli._print_rule(Rule("GHSA-a", "x", "python", RULE_YAML, status="validated", validation=v, id=1,
+                         commit_url="https://github.com/o/r/commit/abc"))
+    out = capsys.readouterr().out
+    assert "validated against https://github.com/o/r/commit/abc" in out
+    assert "also matches 7 place(s)" in out and "(+2 more)" in out
+
+
+def test_commit_url_round_trips_and_v1_database_is_migrated(tmp_path):
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)  # a v1 database, as written by the previous release
+    conn.executescript("""
+        CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, advisory_id TEXT NOT NULL,
+          rule_id TEXT NOT NULL, language TEXT NOT NULL, yaml TEXT NOT NULL, status TEXT NOT NULL,
+          rounds INTEGER NOT NULL DEFAULT 0, explanation TEXT NOT NULL DEFAULT '', validation TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')));
+        INSERT INTO rules (advisory_id, rule_id, language, yaml, status) VALUES ('GHSA-a','x','python','y','validated');
+        PRAGMA user_version = 1;""")
+    conn.close()
+    store = Store(db)
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert store.get_rule(1).commit_url == ""
+    rid = store.save_rule(Rule("GHSA-a", "x", "python", "y", commit_url="https://github.com/o/r/commit/abc"))
+    assert store.get_rule(rid).commit_url == "https://github.com/o/r/commit/abc"
+
+
+def test_rule_status_rules(tmp_path):
+    store = Store(tmp_path / "db")
+    good = store.save_rule(Rule("GHSA-a", "x", "python", "y", status="validated", validation=PASSED))
+    bad = store.save_rule(Rule("GHSA-a", "x", "python", "y", status="rejected",
+                               validation=ValidationResult(syntax_ok=True)))
+    assert store.set_rule_status(good, "rejected") and store.get_rule(good).status == "rejected"
+    assert store.set_rule_status(good, "validated")
+    with pytest.raises(ValueError, match="passed validation"):
+        store.set_rule_status(bad, "validated")
+    assert store.set_rule_status(999, "rejected") is False
+
+
+# ---- QA-09: busy port -----------------------------------------------------------------------------
+
+def test_serve_reports_busy_port(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        res = _invoke("serve", "--port", str(port))
+    assert res.exit_code == 1 and "already in use" in res.output and f"--port {port + 1}" in res.output
+
+
+# ---- QA-10: SDK request logs are quiet -----------------------------------------------------------
+
+def test_sdk_loggers_are_quiet_without_verbose(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    _invoke("findings")
+    for name in ("anthropic", "httpx", "httpx2", "httpcore"):  # httpx2: the SDK's HTTP client logger
+        assert logging.getLogger(name).level == logging.WARNING, name
+
+
+# ---- QA-12: local labels don't leak the home path ----------------------------------------------
+
+def test_local_label_hides_absolute_path(tmp_path):
+    target = tmp_path / "my-service"
+    target.mkdir()
+    label = scan.local_label(target)
+    assert label.startswith("my-service#") and str(tmp_path) not in label
+    assert label == scan.local_label(target)  # stable, so triage sticks
+    other = tmp_path / "x" / "my-service"
+    other.mkdir(parents=True)
+    assert scan.local_label(other) != label  # same name, different folder
+    path, resolved_label = scan.resolve_target(str(target), tmp_path)
+    assert resolved_label == label
+
+
+# ---- QA-17: exported references and CWE ---------------------------------------------------------
+
+def test_pack_keeps_only_trusted_references_and_normalises_cwe():
+    sem = {**RULE, "metadata": {"cwe": "CWE-22: Path Traversal", "references": [
+        "https://github.com/advisories/GHSA-a", "https://evil.example/phish", "http://github.com/x",
+        "javascript:alert(1)", "https://cwe.mitre.org/data/definitions/22.html", 42]}}
+    rule = Rule("GHSA-a", "x", "python", yaml.safe_dump({"rules": [sem]}), status="validated", id=1)
+    out = yaml.safe_load(build_rule_pack([rule], {"GHSA-a": Advisory(id="GHSA-a", cwe_ids=["22"])}))
+    meta = out["rules"][0]["metadata"]
+    assert meta["cwe"] == ["CWE-22"]
+    refs = meta["references"]
+    assert "https://github.com/advisories/GHSA-a" in refs
+    assert "https://cwe.mitre.org/data/definitions/22.html" in refs
+    assert not any("evil" in r or r.startswith(("http:", "javascript:")) for r in refs)

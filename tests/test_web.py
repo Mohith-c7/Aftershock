@@ -115,15 +115,18 @@ def test_rule_detail(client: TestClient, db: dict):
     assert r.status_code == 200
     assert "os.path.join($A, $B)" in r.text
     assert "Request path is joined without normalisation." in r.text
-    assert f"https://osv.dev/vulnerability/{ADV_ID}" in r.text
+    assert f'href="/advisories/{ADV_ID}"' in r.text
     assert f"https://github.com/corydolphin/flask-cors/commit/{SHA}" in r.text
+    assert "Retire this rule" in r.text
     assert 'class="badge b-pass"' in r.text
     assert 'class="badge b-fail"' not in r.text
 
 
 def test_rule_not_found(client: TestClient):
-    assert client.get("/rules/9999").status_code == 404
-    assert client.get("/rules/not-a-number").status_code == 422
+    r = client.get("/rules/9999")
+    assert r.status_code == 404 and "Rule #9999 does not exist." in r.text and "<html" in r.text
+    r = client.get("/rules/not-a-number")
+    assert r.status_code == 404 and "<html" in r.text and "{" not in r.text.split("<main>")[1][:200]
 
 
 def test_findings_escaped(client: TestClient):
@@ -236,3 +239,51 @@ def test_cross_site_post_is_refused(client: TestClient, db: dict):
 def test_dns_rebinding_host_is_refused(db: dict):
     rebind = TestClient(create_app(db["path"]), base_url="http://attacker-rebind.example")
     assert rebind.get("/findings").status_code == 400
+
+
+# ---- QA fixes ----------------------------------------------------------------------------
+
+def test_security_headers_on_every_response(client: TestClient):
+    for r in (client.get("/"), client.get("/nope"), client.post("/findings/1/status", data={"status": "x"})):
+        assert r.headers["x-frame-options"] == "DENY"
+        assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_error_pages_are_html(client: TestClient):
+    r = client.get("/definitely-missing")
+    assert r.status_code == 404 and "This page does not exist." in r.text and "Aftershock" in r.text
+
+
+def test_head_and_healthz(client: TestClient):
+    assert client.head("/").status_code == 200
+    assert client.head("/findings").status_code == 200
+    r = client.get("/healthz")
+    assert r.status_code == 200 and r.text == "ok"
+
+
+def test_big_form_is_refused(client: TestClient):
+    r = client.post("/findings/1/status", content=b"status=new&x=" + b"a" * 10_000,
+                    headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+
+
+def test_advisory_page(client: TestClient, db: dict):
+    r = client.get(f"/advisories/{ADV_ID}")
+    assert r.status_code == 200 and ADV_ID in r.text and "Rules (1)" in r.text
+    assert f"https://osv.dev/vulnerability/{ADV_ID}" in r.text
+    assert client.get("/advisories/GHSA-none").status_code == 404
+
+
+def test_rule_can_be_retired_and_reenabled(client: TestClient, db: dict):
+    rid = db["rule_id"]
+    r = client.post(f"/rules/{rid}/status", data={"status": "rejected"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert "Re-enable this rule" in client.get(f"/rules/{rid}").text
+    assert client.post(f"/rules/{rid}/status", data={"status": "validated"}).status_code == 200
+    assert client.post(f"/rules/{rid}/status", data={"status": "draft"}).status_code == 400
+    assert client.post("/rules/9999/status", data={"status": "rejected"}).status_code == 404
+
+
+def test_overview_counts_are_inside_links(client: TestClient, db: dict):
+    assert 'aria-label="1 validated rules"' in client.get("/").text

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import os
 import re
 import subprocess
@@ -44,13 +45,22 @@ def _git(*args: str) -> None:
         raise ValueError(f"could not run git: {e}") from e
 
 
+def local_label(path: Path) -> str:
+    """Label for a local target: its folder name plus a short hash of the absolute path. Stable
+    per folder (so triage sticks) without putting the user's home path into shared SARIF files."""
+    resolved = path.resolve()
+    digest = hashlib.sha256(str(resolved).lower().encode()).hexdigest()[:8]
+    name = resolved.name or re.sub(r"[^A-Za-z0-9]", "", resolved.anchor) or "root"  # "D:\" -> "D"
+    return f"{name}#{digest}"
+
+
 def resolve_target(target: str, cache_dir: Path, ref: str | None = None) -> tuple[Path, str]:
     """Return (local path, label). A local directory or file is used as is; `owner/repo`,
     `owner/repo@ref` (branch, tag or commit SHA) or a GitHub URL is fetched at depth 1 into the
     cache (refreshed if already there)."""
     local = Path(target).expanduser()
     if local.exists():
-        return local.resolve(), str(local.resolve())
+        return local.resolve(), local_label(local)
     if _looks_like_path(target):
         raise ValueError(f"No such file or directory: {target}")
     if "@" in target and ref is None:
