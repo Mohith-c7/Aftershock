@@ -52,11 +52,13 @@
         {{ check("ok" if v.matches_after == 0 else "bad", "Silent once the fix is applied", "Same files at the fix commit.", n(v.matches_after)) }}
         {% if v.near_fix >= 0 %}{{ check("ok" if v.near_fix > 0 else "bad", "Points at the code the fix changed", "Within 10 lines of a changed line, or the same function.", n(v.near_fix)) }}{% endif %}
         {% if v.mutant_checked %}
-        {{ check("ok" if v.matches_mutant > 0 and not v.mutant_missed else "bad", "Still matches with every name changed", ("Lost after renaming: " ~ v.mutant_missed|join(", ")) if v.mutant_missed else "Variables and functions renamed; the same line is still found.", n(v.matches_mutant)) }}
+        {% set skipped_note = (" Not renamed (the renamed copy did not parse): " ~ v.mutant_skipped|join(", ") ~ ".") if v.mutant_skipped else "" %}
+        {{ check("ok" if v.matches_mutant > 0 and not v.mutant_missed else "bad", "Still matches with every name changed", (("Lost after renaming: " ~ v.mutant_missed|join(", ")) if v.mutant_missed else "Variables and functions renamed; the same line is still found.") ~ skipped_note, n(v.matches_mutant)) }}
         {% else %}
-        {{ check("skip", "Still matches with every name changed", "Not checked: renaming changed nothing, or produced code Semgrep could not parse.", "Skipped") }}
+        {{ check("warn" if v.passed else "skip", "Still matches with every name changed", "Not checked: renaming changed nothing near the bug, or the renamed code did not parse. The rule passed on the other checks, so treat it as weaker evidence.", "Not run") }}
         {% endif %}
-        {% if v.fixed_repo_matches >= 0 %}{{ check("ok" if v.fixed_repo_matches == 0 else "warn", "Not too broad", "Run over the whole repository at the fix commit.", n(v.fixed_repo_matches)) }}{% endif %}
+        {% if v.fixed_repo_matches >= 0 %}{{ check("ok" if v.fixed_repo_matches == 0 else "warn", "Not too broad", "Run over the whole repository at the fix commit.", n(v.fixed_repo_matches)) }}
+        {% elif v.breadth_note %}{{ check("skip", "Not too broad", "Not checked: " ~ v.breadth_note ~ ".", "Not run") }}{% endif %}
       </ul>
       {% if v.target_error %}<div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<p>Some target files could not be analysed: {{ v.target_error }}</p></div>{% endif %}
       {% if v.fixed_repo_matches > 0 %}

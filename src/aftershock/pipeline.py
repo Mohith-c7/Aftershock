@@ -110,16 +110,25 @@ def breadth_check(rule: Rule, commit: FixCommit, settings: Settings) -> None:
     on its validation result. The fix removed the bug, so every match there is either another
     unfixed instance or a sign that the rule is too broad - worth a human look either way.
     Problems (git, Semgrep) are logged and leave the check marked as not run."""
-    from .scan import resolve_target
+    import yaml
+
+    from .scan import RepoTooLarge, checkout_for_breadth
     from .semgrep import SemgrepError, run_semgrep
 
     if rule.validation is None:
         return
     try:
-        root, _ = resolve_target(f"{commit.owner}/{commit.repo}@{commit.sha}", settings.cache_dir)
-        matches = run_semgrep(rule.yaml, [root], timeout=900)
+        doc = yaml.safe_load(rule.yaml) or {}
+        langs = [str(x) for r in doc.get("rules") or [] for x in (r.get("languages") or [])] or [rule.language]
+        root = checkout_for_breadth(commit.owner, commit.repo, commit.sha, settings.cache_dir, langs)
+        matches = run_semgrep(rule.yaml, [root], timeout=900, exclude=[".git"])
+    except RepoTooLarge as e:
+        log.info("breadth check skipped for %s: %s", rule.rule_id, e)
+        rule.validation.breadth_note = str(e)
+        return
     except (ValueError, OSError, SemgrepError) as e:
         log.warning("breadth check skipped for %s: %s", rule.rule_id, e)
+        rule.validation.breadth_note = f"could not run: {str(e)[:200]}"
         return
     locations = []
     for m in matches:

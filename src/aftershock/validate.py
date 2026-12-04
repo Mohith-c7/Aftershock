@@ -207,8 +207,11 @@ def _mask_js(code: str) -> str:
                         in_class = False
                     end += 1
                 if end < n and code[end] == "/":
-                    blank(i, end + 1)
-                    i = end + 1
+                    end += 1
+                    while end < n and (code[end].isalpha()):  # flags (/x/gi) belong to the literal
+                        end += 1
+                    blank(i, end)
+                    i = end
                 else:
                     i += 1
             elif c == "{":
@@ -233,7 +236,7 @@ def _mask_js(code: str) -> str:
                 blank(start, i)
                 return i + 1
             elif code.startswith("${", i):
-                blank(start, i)
+                blank(start, i + 1)  # the `$` of `${` is syntax, never a variable named `$`
                 i = code_until(i + 2, "}")
                 start = i
             else:
@@ -394,15 +397,20 @@ def _write_tree(root: Path, files: dict[str, str]) -> list[Path]:
 class _ParseFailure(Exception):
     """A target file on one side could not be parsed by Semgrep."""
 
+    def __init__(self, message: str, path: str = ""):
+        super().__init__(message)
+        self.path = path  # the file's original (diff) path, when known
 
-def _parse_failure(side: str, root: Path, err: TargetError) -> _ParseFailure:
+
+def _parse_failure(side: str, root: Path, err: TargetError, by_rel: dict | None = None) -> _ParseFailure:
     """Exception describing err, with the path shown relative to the side's root."""
     shown = err.path
     try:
         shown = Path(err.path).resolve().relative_to(root.resolve()).as_posix()
     except (ValueError, OSError):
         pass
-    return _ParseFailure(f"Semgrep could not parse {side} file {shown}: {err.message}")
+    original = (by_rel or {}).get(shown, shown)
+    return _ParseFailure(f"Semgrep could not parse {side} file {original}: {err.message}", original)
 
 
 def _count_on(rule_yaml: str, side: str, root: Path, targets: list[Path]) -> int:
@@ -423,7 +431,7 @@ def _locate(rule_yaml: str, side: str, root: Path, files: dict[str, str]) -> lis
     targets = paths if len(paths) <= MAX_FILE_ARGS else [root]
     matches, errors = run_semgrep_detailed(rule_yaml, targets)
     if errors:
-        raise _parse_failure(side, root, errors[0])
+        raise _parse_failure(side, root, errors[0], by_rel)
     out = []
     for m in matches:
         try:
@@ -547,17 +555,30 @@ def validate_rule(rule_yaml: str, files: list[FileChange]) -> ValidationResult:
     before = {f.path: f.before for f in files if f.before is not None}
     after = {f.path: f.after for f in files if f.after is not None}
     mutant = {f.path: mutate_identifiers(f.before, f.language) for f in files if f.before is not None}
+    skipped: list[str] = []  # files whose renamed copy did not parse: checked as written instead
     try:
         with tempfile.TemporaryDirectory(prefix="aftershock-val-") as tmp:
             root = Path(tmp)
             pre = _locate(rule_yaml, "pre-fix", root / "before", before)
             post = _locate(rule_yaml, "post-fix", root / "after", after)
-            checked, mut = mutant != before, pre
-            if checked:
+            mut = pre
+            for attempt in range(len(mutant) + 1):
+                renamed = [p for p in mutant if mutant[p] != before.get(p)]
+                if not renamed:
+                    break
                 try:
-                    mut = _locate(rule_yaml, "mutant", root / "mutant", mutant)
-                except _ParseFailure:
-                    checked, mut = False, pre  # our renamer broke the code: not the rule's fault
+                    mut = _locate(rule_yaml, "mutant", root / f"mutant{attempt}", mutant)
+                    break
+                except _ParseFailure as exc:
+                    # Our renamer broke this file (not the rule's fault): keep it as written and
+                    # still check the others, instead of dropping the whole rename check.
+                    bad = exc.path if exc.path in mutant else None
+                    if bad is None:
+                        mutant, mut = dict(before), pre
+                        skipped = sorted(set(skipped) | set(renamed))
+                        break
+                    mutant[bad] = before[bad]
+                    skipped.append(bad)
     except _ParseFailure as exc:
         return ValidationResult(True, target_error=str(exc))
     except SemgrepError as exc:
@@ -568,11 +589,16 @@ def validate_rule(rule_yaml: str, files: list[FileChange]) -> ValidationResult:
     info = {f.path: (changed_lines(f.before, f.after), _function_spans(f.before or "", f.language))
             for f in files}
     near = [(p, ln) for p, ln in pre if p in info and is_near_fix(ln, *info[p])]
+    renamed_ok = {p for p in mutant if mutant[p] != before.get(p)}
+    # The rename check counts only where the bug is: near-fix matches in files we could rename.
+    checked_near = [(p, ln) for p, ln in near if p in renamed_ok]
+    checked = bool(checked_near) or (not near and bool(renamed_ok))
     mut_set = set(mut)
-    missed = [f"{p}:{ln}" for p, ln in near if (p, ln) not in mut_set] if checked else []
+    missed = [f"{p}:{ln}" for p, ln in checked_near if (p, ln) not in mut_set]
     return ValidationResult(
         True, len(pre), len(post), len(mut), near_fix=len(near), mutant_missed=missed,
         mutant_checked=checked, pre_locations=[f"{p}:{ln}" for p, ln in pre],
+        mutant_skipped=sorted(set(skipped)),
     )
 
 

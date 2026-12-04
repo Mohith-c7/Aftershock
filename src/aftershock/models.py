@@ -94,10 +94,13 @@ class ValidationResult:
     # rule's fault, so it is not sent to the LLM as something to repair.
     target_error: str = ""
     pre_locations: list[str] = field(default_factory=list)  # "path:line" of pre-fix matches
+    # Files whose renamed copy Semgrep could not parse; they were checked unrenamed (a caveat).
+    mutant_skipped: list[str] = field(default_factory=list)
     # Breadth check: matches in the whole repository at the fix commit (-1 = not run). The fix
     # removed the bug, so matches there are either unfixed variants or a rule that is too broad.
     fixed_repo_matches: int = -1
     fixed_repo_locations: list[str] = field(default_factory=list)
+    breadth_note: str = ""  # why the breadth check did not run (repository too large, git error)
 
     @property
     def passed(self) -> bool:

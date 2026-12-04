@@ -30,12 +30,14 @@ def _looks_like_path(target: str) -> bool:
     return target.startswith((".", "/", "\\", "~")) or "\\" in target or bool(re.match(r"^[A-Za-z]:", target))
 
 
-def _git(*args: str) -> None:
-    """Run git non-interactively; raise ValueError with git's own message on failure."""
+def _git(*args: str) -> str:
+    """Run git non-interactively and return its output; raise ValueError with git's own message
+    on failure."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     try:
-        subprocess.run(["git", "-c", "credential.helper=", *args], check=True, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT, env=env)
+        done = subprocess.run(["git", "-c", "credential.helper=", *args], check=True, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT, env=env)
+        return done.stdout
     except subprocess.CalledProcessError as e:
         msg = (e.stderr or e.stdout or "").strip().splitlines()
         raise ValueError(f"git {args[2] if args[0] == '-C' else args[0]} failed: "
@@ -83,6 +85,63 @@ def resolve_target(target: str, cache_dir: Path, ref: str | None = None) -> tupl
     _git("-C", str(dest), "fetch", "--depth", "1", "--quiet", "origin", "--", ref or "HEAD")
     _git("-C", str(dest), "checkout", "--quiet", "--force", "--detach", "FETCH_HEAD")
     return dest, f"{owner}/{repo}" + (f"@{ref}" if ref else "")
+
+
+MAX_BREADTH_FILES = 20_000       # source files of the rule's language in the repository
+MAX_BREADTH_BYTES = 200_000_000  # and their total size
+
+
+class RepoTooLarge(ValueError):
+    """The repository is too big for a breadth check; the reason is meant for people."""
+
+
+def _extensions(languages: list[str]) -> list[str]:
+    from .config import LANGUAGE_BY_EXT
+
+    wanted = set(languages) | ({"javascript", "typescript"} if set(languages) & {"javascript", "typescript"} else set())
+    return sorted(ext for ext, lang in LANGUAGE_BY_EXT.items() if lang in wanted)
+
+
+def _valid_ref(ref: str) -> bool:
+    return bool(_REF.match(ref)) and ".." not in ref and "//" not in ref and not ref.endswith((".", "/", ".lock"))
+
+
+def checkout_for_breadth(owner: str, repo: str, sha: str, cache_dir: Path, languages: list[str]) -> Path:
+    """Working tree of owner/repo at `sha` (a commit, or a tag / branch) with only the source
+    files of `languages` checked out.
+
+    One checkout per repository is reused for every commit and rule (depth-1 fetch of the commit,
+    sparse checkout of matching files), instead of a full clone per commit. Raises RepoTooLarge
+    before checking anything out when the repository has more source files than a breadth check
+    can reasonably scan, and ValueError for git problems.
+    """
+    if not _SLUG.match(f"{owner}/{repo}") or owner.startswith(".") or not _valid_ref(sha):
+        raise ValueError(f"invalid repository or commit: {owner}/{repo}@{sha}")
+    exts = _extensions(languages)
+    if not exts:
+        raise ValueError(f"no file types known for {languages}")
+    dest = cache_dir / "breadth" / f"{owner}__{repo}"
+    if not (dest / ".git").exists():
+        dest.mkdir(parents=True, exist_ok=True)
+        _git("init", "--quiet", str(dest))
+        _git("-C", str(dest), "remote", "add", "origin", f"https://github.com/{owner}/{repo}.git")
+    _git("-C", str(dest), "fetch", "--depth", "1", "--quiet", "origin", "--", sha)
+    # Size guard from the tree listing alone (no file contents needed yet).
+    count = size = 0
+    for line in _git("-C", str(dest), "ls-tree", "-r", "-l", "FETCH_HEAD").splitlines():
+        meta, _, path = line.partition("\t")
+        parts = meta.split()
+        if len(parts) == 4 and parts[1] == "blob" and path.lower().endswith(tuple(exts)):
+            count += 1
+            size += int(parts[3]) if parts[3].isdigit() else 0
+    if count > MAX_BREADTH_FILES or size > MAX_BREADTH_BYTES:
+        raise RepoTooLarge(f"repository too large for a breadth check ({count:,} source files, "
+                           f"{size / 1e6:,.0f} MB; limits {MAX_BREADTH_FILES:,} files / "
+                           f"{MAX_BREADTH_BYTES / 1e6:,.0f} MB)")
+    patterns = [f"*{ext}" for ext in exts]
+    _git("-C", str(dest), "sparse-checkout", "set", "--no-cone", *patterns)
+    _git("-C", str(dest), "checkout", "--quiet", "--force", "--detach", "FETCH_HEAD")
+    return dest
 
 
 def combine_rules(rules: list[Rule]) -> str:

@@ -1,0 +1,10 @@
+# Clean corpus for `aftershock noise-check --corpus examples/corpus.txt` (same as the built-in list).
+# Popular, well-maintained projects pinned to release tags; none is in examples/bench-20.txt.
+psf/requests@v2.32.3
+pallets/flask@3.0.3
+encode/httpx@0.27.2
+pallets/click@8.1.7
+axios/axios@v1.7.7
+moment/moment@2.30.1
+jquery/jquery@3.7.1
+colinhacks/zod@v3.23.8

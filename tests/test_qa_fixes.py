@@ -1,6 +1,7 @@
 """Regression tests for docs/QA-FINDINGS.md (QA-01..QA-18; dashboard items live in test_web.py)."""
 
 import logging
+import pathlib
 import socket
 import sqlite3
 from types import SimpleNamespace
@@ -99,7 +100,7 @@ def test_breadth_check_records_matches_in_fixed_repo(tmp_path, monkeypatch):
     (repo / "pkg").mkdir(parents=True)
     (repo / "pkg" / "other.py").write_text("def f(x):\n    return eval(x)\n", encoding="utf-8")
     (repo / "pkg" / "fixed.py").write_text("def g(x):\n    return int(x)\n", encoding="utf-8")
-    monkeypatch.setattr(scan, "resolve_target", lambda t, c: (repo, t))
+    monkeypatch.setattr(scan, "checkout_for_breadth", lambda owner, name, sha, cache, langs: repo)
     rule = Rule("GHSA-a", "x", "python", RULE_YAML, status="validated",
                 validation=ValidationResult(**PASSED.__dict__))
     settings = Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None)
@@ -109,13 +110,14 @@ def test_breadth_check_records_matches_in_fixed_repo(tmp_path, monkeypatch):
 
 
 def test_breadth_check_failure_leaves_check_unrun(tmp_path, monkeypatch):
-    def boom(t, c):
+    def boom(owner, name, sha, cache, langs):
         raise ValueError("git fetch failed")
-    monkeypatch.setattr(scan, "resolve_target", boom)
+    monkeypatch.setattr(scan, "checkout_for_breadth", boom)
     rule = Rule("GHSA-a", "x", "python", RULE_YAML, validation=ValidationResult(**PASSED.__dict__))
     pipeline.breadth_check(rule, FixCommit("o", "r", "a" * 40, "test"),
                            Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None))
     assert rule.validation.fixed_repo_matches == -1
+    assert rule.validation.breadth_note == "could not run: git fetch failed"
 
 
 def test_rule_output_names_commit_and_breadth(capsys):
@@ -293,3 +295,54 @@ def test_v3_database_moves_flagged_rules_to_review(tmp_path):
     store = Store(db)
     assert store.get_rule(broad).status == "review" and store.get_rule(clean).status == "validated"
     assert _json.loads(store.conn.execute("SELECT validation FROM rules WHERE id = ?", (broad,)).fetchone()[0])
+
+
+# ---- B-04: one sparse checkout per repository, size guard -----------------------------------
+
+def _fake_git(calls, tree):
+    def run(*args):
+        calls.append(args)
+        if "ls-tree" in args:
+            return tree
+        if args[0] == "init":
+            (pathlib.Path(args[-1]) / ".git").mkdir(parents=True, exist_ok=True)
+        return ""
+    return run
+
+
+def test_breadth_checkout_is_sparse_and_reused(tmp_path, monkeypatch):
+    tree = ("100644 blob aaa 120\tpkg/a.py\n100644 blob bbb 99999\tdocs/big.pdf\n"
+            "100644 blob ccc 50\tweb/x.js\n040000 tree ddd -\tpkg\n")
+    calls = []
+    monkeypatch.setattr(scan, "_git", _fake_git(calls, tree))
+    dest = scan.checkout_for_breadth("o", "r", "a" * 40, tmp_path, ["python"])
+    assert dest == tmp_path / "breadth" / "o__r"
+    sparse = next(c for c in calls if "sparse-checkout" in c)
+    assert "*.py" in sparse and "*.js" not in sparse  # only the rule's language is checked out
+    calls.clear()
+    scan.checkout_for_breadth("o", "r", "b" * 40, tmp_path, ["python"])  # another commit, same repo
+    assert not any(c[0] == "init" for c in calls)  # the checkout is reused, not cloned again
+    assert any("fetch" in c and "b" * 40 in c for c in calls)
+
+
+def test_breadth_skips_huge_repositories(tmp_path, monkeypatch):
+    many = "".join(f"100644 blob x{i} 10\tsrc/f{i}.ts\n" for i in range(scan.MAX_BREADTH_FILES + 1))
+    calls = []
+    monkeypatch.setattr(scan, "_git", _fake_git(calls, many))
+    with pytest.raises(scan.RepoTooLarge, match="too large"):
+        scan.checkout_for_breadth("o", "r", "a" * 40, tmp_path, ["typescript"])
+    assert not any("checkout" in c for c in calls)  # nothing checked out
+    ts_yaml = yaml.safe_dump({"rules": [{**RULE, "languages": ["typescript"]}]})
+    rule = Rule("GHSA-a", "x", "typescript", ts_yaml, validation=ValidationResult(**PASSED.__dict__))
+    pipeline.breadth_check(rule, FixCommit("o", "r", "a" * 40, "test"),
+                           Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None))
+    assert rule.validation.fixed_repo_matches == -1 and "too large" in rule.validation.breadth_note
+    assert pipeline.settle_review(Rule("GHSA-a", "x", "typescript", RULE_YAML, status="validated",
+                                       validation=rule.validation)).status == "validated"
+
+
+def test_breadth_checkout_rejects_bad_input(tmp_path):
+    with pytest.raises(ValueError):
+        scan.checkout_for_breadth("o", "r", "../etc", tmp_path, ["python"])
+    with pytest.raises(ValueError):
+        scan.checkout_for_breadth("o", "r", "a" * 40, tmp_path, ["cobol"])

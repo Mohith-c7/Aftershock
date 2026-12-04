@@ -144,6 +144,13 @@ def _print_rule(r: Rule) -> None:
         typer.echo(f"    validated against {r.commit_url}")
     if v and not v.passed:
         typer.echo(f"    why: {v.explain()}")
+    if v and v.passed and not v.mutant_checked:
+        typer.secho("    caveat: the rename check could not run (renaming changed nothing near the bug, or the "
+                    "renamed code did not parse) - weaker evidence than a full pass", fg="yellow")
+    elif v and v.mutant_skipped:
+        typer.echo(f"    rename check skipped for {', '.join(v.mutant_skipped[:3])}"
+                   + (f" (+{len(v.mutant_skipped) - 3} more)" if len(v.mutant_skipped) > 3 else "")
+                   + " (renamed copy did not parse)")
     if v and v.fixed_repo_matches > 0:
         shown = ", ".join(v.fixed_repo_locations[:5])
         more = f" (+{v.fixed_repo_matches - 5} more)" if v.fixed_repo_matches > 5 else ""
@@ -151,6 +158,8 @@ def _print_rule(r: Rule) -> None:
                     f"unfixed variants or a too-broad rule; review: {shown}{more}", fg="yellow")
     elif v and v.fixed_repo_matches == 0:
         typer.echo("    breadth: no matches in the whole repo at the fix commit")
+    elif v and v.breadth_note:
+        typer.echo(f"    breadth: not checked - {v.breadth_note}")
     if r.status == "review":
         typer.secho(f"    needs review: not used by scans or the rule pack until accepted - "
                     f"`aftershock review-rule {r.id} accept` (or `reject`)", fg="yellow")
@@ -434,8 +443,12 @@ def watch(ecosystem: list[str] = typer.Option(["PyPI", "npm"], help="Ecosystems 
 
 @app.command()
 def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True,
-                                       help="File with one advisory id per line ('#' comments ok)")) -> None:
-    """Measure rule yield, repair gain and token cost over a list of advisories."""
+                                       help="File with one advisory id per line ('#' comments ok)"),
+          noise: bool = typer.Option(False, "--noise", help="Also run the new rules over the clean "
+                                                            "corpus and report how many stay silent"),
+          corpus: Path = typer.Option(None, exists=True, dir_okay=False, readable=True,
+                                      help="Corpus file for --noise (default: built-in list)")) -> None:
+    """Measure rule yield, repair gain, token cost and (with --noise) precision on clean code."""
     from .llm import LLMError
     from .pipeline import hunt as do_hunt
     from .pipeline import ingest as do_ingest
@@ -445,6 +458,7 @@ def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readabl
     settings, store, llm = get_settings(), _store(), _llm()
     ids = [line.split()[0] for line in load_targets(seeds)]  # allow trailing "# comment"
     validated = repaired = attempted = review = 0
+    produced: list = []
     for vid in ids:
         try:
             adv = do_ingest(vid, store, settings)
@@ -461,6 +475,7 @@ def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readabl
             typer.secho(f"{vid:<24} error: {e}", fg="red")
             continue
         ok = [r for r in rules_ if r.status in ("validated", "review")]
+        produced += ok
         validated += bool(ok)
         review += any(r.status == "review" for r in ok)
         repaired += any(r.rounds > 1 for r in ok)
@@ -471,6 +486,60 @@ def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readabl
     if attempted:
         typer.echo(f"\nyield: {validated}/{attempted} ({validated / attempted:.0%})   "
                    f"needed repair: {repaired}   need review: {review}   {_token_line(llm)}")
+    if noise and produced:
+        from .corpus import load_corpus, noise_check
+
+        rep = noise_check(produced, load_corpus(corpus), settings)
+        silent = sum(1 for r in produced if rep.count(r.id) == 0)
+        typer.echo(f"clean corpus ({len(rep.scanned)} projects): {silent}/{len(produced)} rules silent")
+        for r in produced:
+            if rep.count(r.id):
+                typer.secho(f"  rule #{r.id} {r.rule_id}: {rep.count(r.id)} match(es), e.g. {rep.matches[r.id][0]}",
+                            fg="yellow")
+        for entry, why in rep.errors.items():
+            typer.secho(f"  skipped {entry}: {why}", fg="yellow")
+
+
+@app.command("noise-check")
+def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=False, readable=True,
+                                                help="File with owner/repo@tag lines (default: built-in list "
+                                                     "of popular, well-maintained projects)"),
+                    advisory: str = typer.Option(None, help="Only rules for this advisory"),
+                    include_review: bool = typer.Option(True, "--include-review/--active-only",
+                                                        help="Also check rules that wait for review")) -> None:
+    """Run rules over clean, popular projects: matches there usually mean a rule is too broad.
+
+    Exit codes: 0 every rule stayed silent, 1 error, 2 some rule matched clean code."""
+    from .corpus import load_corpus, noise_check
+
+    settings, store = get_settings(), _store()
+    statuses = ("validated", "review") if include_review else ("validated",)
+    rules_ = [r for r in store.list_rules(advisory_id=advisory) if r.status in statuses]
+    if not rules_:
+        typer.secho("No rules to check.", fg="yellow")
+        raise typer.Exit(1)
+    entries = load_corpus(corpus)
+    typer.echo(f"Checking {len(rules_)} rule(s) against {len(entries)} project(s)...")
+    report = noise_check(rules_, entries, settings)
+    for entry, why in report.errors.items():
+        typer.secho(f"  skipped {entry}: {why}", fg="yellow")
+    if not report.scanned:
+        typer.secho("No corpus project could be checked.", fg="red")
+        raise typer.Exit(1)
+    noisy = [r for r in rules_ if report.count(r.id)]
+    for r in rules_:
+        n = report.count(r.id)
+        if n:
+            typer.secho(f"[noisy] rule #{r.id} {r.rule_id}: {n} match(es) in clean code", fg="yellow")
+            for loc in report.matches[r.id][:5]:
+                typer.echo(f"    {loc}")
+            if n > 5:
+                typer.echo(f"    (+{n - 5} more)")
+    typer.echo(f"{len(rules_) - len(noisy)}/{len(rules_)} rule(s) stayed silent on "
+               f"{len(report.scanned)} clean project(s).")
+    if noisy:
+        typer.echo("Review noisy rules before relying on them: `aftershock review-rule <id> reject` retires one.")
+        raise typer.Exit(2)
 
 
 class ReviewDecision(str, Enum):

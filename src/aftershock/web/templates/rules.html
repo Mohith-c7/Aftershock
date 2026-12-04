@@ -33,6 +33,7 @@
         {% set total_checks = 3 + (1 if v.near_fix >= 0 else 0) + (1 if v.mutant_checked else 0) + (1 if v.fixed_repo_matches >= 0 else 0) %}
         {% set ok_checks = (1 if v.syntax_ok else 0) + (1 if v.matches_before > 0 else 0) + (1 if v.matches_after == 0 else 0) + (1 if v.near_fix > 0 else 0) + (1 if v.mutant_checked and v.matches_mutant > 0 and not v.mutant_missed else 0) + (1 if v.fixed_repo_matches == 0 else 0) %}
         <span class="{{ '' if ok_checks == total_checks else 'subtle' }}">{{ ok_checks }}/{{ total_checks }}</span>
+        {% if v.passed and not v.mutant_checked %}<span class="small subtle" title="The rename check could not run">· rename not checked</span>{% endif %}
         {% if v.fixed_repo_matches > 0 and r.status != "review" %}<span class="loz loz-warn" title="matches in the repository at the fix commit">May be broad</span>{% endif %}
         {% else %}<span class="subtlest">Not run</span>{% endif %}
       </td>

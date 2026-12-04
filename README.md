@@ -131,13 +131,14 @@ On 20 real advisories (`examples/bench-20.txt`, 10 PyPI + 10 npm) Claude produce
 for all 20, 6 after repair rounds, for about $3.40 in total; the breadth check flagged 3 of the 22
 rules as possibly too broad (details in `docs/QA-FINDINGS.md`).
 ```bash
-aftershock bench examples/bench-20.txt
+aftershock bench examples/bench-20.txt --noise
+aftershock noise-check        # every active rule vs 8 clean, popular projects (exit 2 if one fires)
 # per advisory: validated in N round(s) / no valid rule
 # yield: 2/3 (67%)   needed repair: 1   tokens: ...
 ```
 
 ## Commands
-`doctor` · `ingest` · `hunt` · `review-rule` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
+`doctor` · `ingest` · `hunt` · `review-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
 — see `aftershock <command> --help`.
 
 Exit codes: `0` success · `1` an error (network, a scan target that could not be fetched or
