@@ -74,6 +74,10 @@
       headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
       body: "status=" + encodeURIComponent(status),
     }).then(function (r) {
+      if (r.status === 401) {   // the session ended: sign in again, then come back here
+        location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+        throw new Error("Your session has ended.");
+      }
       return r.json().catch(function () { return {}; }).then(function (data) {
         if (!r.ok) throw new Error(data.error || ("The server answered " + r.status + "."));
         return data;
@@ -344,4 +348,27 @@
     b.addEventListener("click", function () { setTheme(b.getAttribute("data-theme-set")); });
   });
   setTheme(currentTheme());
+
+  // Sign-in page: show/hide password, Caps Lock hint, busy state on submit.
+  var loginForm = $("form[data-login]");
+  if (loginForm) {
+    var pw = $("#password"), reveal = $("[data-reveal]"), caps = $("[data-caps]");
+    reveal.addEventListener("click", function () {
+      var show = pw.type === "password";
+      pw.type = show ? "text" : "password";
+      reveal.textContent = show ? "Hide" : "Show";
+      reveal.setAttribute("aria-pressed", String(show));
+      pw.focus();
+    });
+    pw.addEventListener("keyup", function (e) {
+      if (e.getModifierState) caps.hidden = !e.getModifierState("CapsLock");
+    });
+    loginForm.addEventListener("submit", function (e) {
+      var u = $("#username");
+      if (!u.value.trim()) { e.preventDefault(); u.focus(); return; }
+      if (!pw.value) { e.preventDefault(); pw.focus(); return; }
+      if (pw.type === "text") pw.type = "password";
+      $(".auth-submit").setAttribute("aria-busy", "true");
+    });
+  }
 })();

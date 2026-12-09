@@ -22,7 +22,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/semgrep"
           if [ "$RUNNER_OS" = "Windows" ]; then bin="$RUNNER_TEMP/semgrep/Scripts"; else bin="$RUNNER_TEMP/semgrep/bin"; fi
-          "$bin/python" -m pip install -q semgrep
+          "$bin/python" -m pip install -q "semgrep==1.186.0"
           echo "AFTERSHOCK_SEMGREP=$bin/semgrep" >> "$GITHUB_ENV"
       - run: python -m pip install -e ".[web,dev]"
       - run: python -m pytest -q -n auto -m "not network"

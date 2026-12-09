@@ -246,6 +246,17 @@ def _auth_headers(token: str, accept: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}", "Accept": accept}
 
 
+_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+
+
+def _check_repo(owner: str, repo: str) -> None:
+    """Owner/repo come from advisory data (attacker-influenced). They are put into URLs that may
+    carry the GitHub token, so allow only real GitHub names: no '/', no '.' / '..', no '%'."""
+    for part in (owner, repo):
+        if not _NAME.match(part or "") or set(part) == {"."}:
+            raise ValueError(f"not a GitHub owner/repo name: {part!r}")
+
+
 def fetch_file(
     owner: str,
     repo: str,
@@ -256,6 +267,7 @@ def fetch_file(
     token: str | None = None,
 ) -> str | None:
     """Content of `path` at `ref` (e.g. a sha or 'sha~1'), or None if it does not exist there."""
+    _check_repo(owner, repo)
     rel = _safe_rel(owner, repo, ref, path)
     hit = Path(cache_dir) / "github" / "raw" / rel
     miss = Path(cache_dir) / "github" / "missing" / rel
@@ -266,7 +278,7 @@ def fetch_file(
     with client_scope(client) as c:
         resp = get(c, RAW_URL.format(owner=owner, repo=repo, ref=ref, path=quote(path, safe="/")))
         if resp.status_code not in (200, 404) and token:
-            url = API_CONTENTS_URL.format(owner=owner, repo=repo, path=path)
+            url = API_CONTENTS_URL.format(owner=owner, repo=repo, path=quote(path, safe="/"))
             resp = get(
                 c, url, params={"ref": ref},
                 headers=_auth_headers(token, "application/vnd.github.raw+json"),
@@ -286,6 +298,7 @@ def fetch_patch(
     commit: FixCommit, cache_dir: Path, client: httpx.Client | None = None, token: str | None = None
 ) -> str:
     """The commit's format-patch text (cached at cache_dir/github/{owner}__{repo}__{sha}.patch)."""
+    _check_repo(commit.owner, commit.repo)
     path = Path(cache_dir) / "github" / _safe_rel(f"{commit.owner}__{commit.repo}__{commit.sha}.patch")
     if path.exists():
         return path.read_bytes().decode("utf-8", errors="replace")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .models import Advisory, Finding, FixCommit, Rule, ValidationResult
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS advisories (
     id          TEXT PRIMARY KEY,
@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS rules (
     explanation TEXT NOT NULL DEFAULT '',
     validation  TEXT,                    -- ValidationResult as JSON
     commit_url  TEXT NOT NULL DEFAULT '',  -- fix commit the rule was validated against
+    reviewed_by TEXT NOT NULL DEFAULT '',  -- dashboard account that last accepted / retired it
+    reviewed_at TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS rules_by_advisory ON rules(advisory_id);
@@ -43,12 +45,27 @@ CREATE TABLE IF NOT EXISTS findings (
     snippet     TEXT NOT NULL DEFAULT '',
     context     TEXT NOT NULL DEFAULT '',     -- JSON: surrounding lines, for the dashboard
     status      TEXT NOT NULL DEFAULT 'new',  -- new | confirmed | dismissed
+    triaged_by  TEXT NOT NULL DEFAULT '',     -- dashboard account that last changed the status
+    triaged_at  TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (rule_db_id, target, path, start_line)
 );
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,             -- scrypt, see auth.py
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    last_login_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash   TEXT PRIMARY KEY,           -- SHA-256 of the cookie value; the token itself is never stored
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 """
 
@@ -82,6 +99,12 @@ class Store:
         fcols = {r["name"] for r in self.conn.execute("PRAGMA table_info(findings)")}
         if version < 3 and "context" not in fcols:  # v3: findings keep the code around the match
             self.conn.execute("ALTER TABLE findings ADD COLUMN context TEXT NOT NULL DEFAULT ''")
+        if version < 5:  # v5: who triaged / reviewed what (dashboard accounts)
+            for table, cols in (("findings", ("triaged_by", "triaged_at")), ("rules", ("reviewed_by", "reviewed_at"))):
+                have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                for col in cols:
+                    if col not in have:
+                        self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if version < 4:  # v4: validated rules the breadth check flagged wait for a person to accept them
             self.conn.execute(
                 "UPDATE rules SET status = 'review' WHERE status = 'validated' AND validation IS NOT NULL"
@@ -153,7 +176,7 @@ class Store:
         self.conn.execute("UPDATE rules SET validation = ? WHERE id = ?", (validation, rule.id))
         self.conn.commit()
 
-    def set_rule_status(self, rule_db_id: int, status: str) -> bool:
+    def set_rule_status(self, rule_db_id: int, status: str, actor: str = "") -> bool:
         """Accept or re-enable a rule ("validated"), or retire / reject it ("rejected"). Only a rule
         that passed validation can be validated: a person can switch a rule off, or accept one the
         breadth check flagged ("review"), but never vouch for one that failed."""
@@ -167,7 +190,8 @@ class Store:
         if status == "review" and not (rule.validation.fixed_repo_matches > 0
                                        or rule.validation.corpus_matches > 0):
             raise ValueError("only a rule the breadth or noise check flagged can go back to review")
-        self.conn.execute("UPDATE rules SET status = ? WHERE id = ?", (status, rule_db_id))
+        self.conn.execute("UPDATE rules SET status = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?",
+                          (status, actor, rule_db_id))
         self.conn.commit()
         return True
 
@@ -268,12 +292,80 @@ class Store:
                                  (len(prefix), prefix)).fetchall()
         return {r["key"]: r["value"] for r in rows}
 
-    def set_finding_status(self, finding_id: int, status: str) -> bool:
+    def set_finding_status(self, finding_id: int, status: str, actor: str = "") -> bool:
         if status not in ("new", "confirmed", "dismissed"):
             raise ValueError(f"invalid status: {status}")
-        cur = self.conn.execute("UPDATE findings SET status = ? WHERE id = ?", (status, finding_id))
+        cur = self.conn.execute(
+            "UPDATE findings SET status = ?, triaged_by = ?, triaged_at = datetime('now') WHERE id = ?",
+            (status, actor, finding_id))
         self.conn.commit()
         return cur.rowcount == 1
+
+    def triage_info(self, finding_id: int) -> tuple[str, str]:
+        """(who, when) last changed a finding's status from the dashboard ('' if nobody)."""
+        row = self.conn.execute("SELECT triaged_by, triaged_at FROM findings WHERE id = ?", (finding_id,)).fetchone()
+        return (row["triaged_by"], row["triaged_at"]) if row else ("", "")
+
+    # ---- dashboard accounts and sessions ----------------------------------
+    def count_users(self) -> int:
+        return self.conn.execute("SELECT count(*) FROM users").fetchone()[0]
+
+    def add_user(self, username: str, password_hash: str) -> int:
+        try:
+            cur = self.conn.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)",
+                                    (username, password_hash))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"account {username!r} already exists") from None
+        self.conn.commit()
+        return cur.lastrowid
+
+    def get_user(self, username: str) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+
+    def list_users(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT id, username, created_at, last_login_at FROM users ORDER BY username").fetchall()
+
+    def update_password_hash(self, user_id: int, password_hash: str) -> None:
+        """Store a re-hash with stronger settings (same password, so sessions stay)."""
+        self.conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+        self.conn.commit()
+
+    def set_password(self, username: str, password_hash: str) -> bool:
+        user = self.get_user(username)
+        if user is None:
+            return False
+        self.conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user["id"]))
+        self.conn.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))  # sign out everywhere
+        self.conn.commit()
+        return True
+
+    def remove_user(self, username: str) -> bool:
+        cur = self.conn.execute("DELETE FROM users WHERE username = ?", (username,))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def create_session(self, user_id: int, token_hash: str) -> None:
+        self.conn.execute("INSERT INTO sessions (token_hash, user_id) VALUES (?, ?)", (token_hash, user_id))
+        self.conn.execute("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", (user_id,))
+        self.conn.commit()
+
+    def session_user(self, token_hash: str, idle_minutes: int, max_hours: int) -> str | None:
+        """Username for a live session (and refresh its idle timer); None if unknown or expired.
+        Expired sessions are deleted here, so the limits hold whatever the browser keeps."""
+        self.conn.execute(
+            "DELETE FROM sessions WHERE last_seen_at < datetime('now', ?) OR created_at < datetime('now', ?)",
+            (f"-{idle_minutes} minutes", f"-{max_hours} hours"))
+        row = self.conn.execute(
+            "SELECT u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
+            (token_hash,)).fetchone()
+        if row is not None:
+            self.conn.execute("UPDATE sessions SET last_seen_at = datetime('now') WHERE token_hash = ?", (token_hash,))
+        self.conn.commit()
+        return row["username"] if row else None
+
+    def delete_session(self, token_hash: str) -> None:
+        self.conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+        self.conn.commit()
 
     # ---- key/value (watcher cursor etc.) ----------------------------------
     def get_kv(self, key: str) -> str | None:

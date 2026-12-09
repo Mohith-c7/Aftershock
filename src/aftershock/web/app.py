@@ -7,6 +7,8 @@ same-origin check on POST (CSRF), no framing (clickjacking), small form bodies o
 
 from __future__ import annotations
 
+import logging
+
 import json
 import re
 from collections import Counter
@@ -31,6 +33,20 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from aftershock.auth import (
+    COOKIE,
+    COOKIE_HTTPS,
+    MAX_PASSWORD,
+    SESSION_IDLE_MINUTES,
+    SESSION_MAX_HOURS,
+    LOGIN_SLOTS,
+    LoginThrottle,
+    hash_password,
+    needs_rehash,
+    new_session_token,
+    token_hash,
+    verify_password,
+)
 from aftershock.config import get_settings
 from aftershock.db import Store
 from aftershock.export import build_rule_pack, findings_to_sarif, osv_link
@@ -44,6 +60,8 @@ RULE_STATUSES = ("validated", "review", "rejected", "draft")
 FINDING_STATUSES = ("new", "confirmed", "dismissed")
 STATUS_LABELS = {"confirmed": "Confirm", "dismissed": "Dismiss", "new": "Reopen"}
 MAX_FORM_BYTES = 4096  # the triage forms post two short fields
+log = logging.getLogger("aftershock")
+
 SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -179,23 +197,72 @@ def _same_origin(request: Request) -> bool:
     return urlsplit(source).netloc.lower() == (request.headers.get("host") or "").lower()
 
 
-def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = None) -> FastAPI:
+PUBLIC_PREFIXES = ("/static/",)
+PUBLIC_PATHS = ("/login", "/healthz")
+
+
+def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = None,
+               require_login: bool | None = None) -> FastAPI:
+    """`require_login`: True / False forces it; None (default) requires a sign-in as soon as at
+    least one dashboard account exists (`aftershock user add`)."""
     path = Path(db_path) if db_path is not None else get_settings().db_path
     Store(path).close()  # create the schema up front
+    throttle = LoginThrottle()
 
     app = FastAPI(title="Aftershock", docs_url=None, redoc_url=None, openapi_url=None)
     # Host check: a DNS-rebinding page (evil.example resolving to 127.0.0.1) sends its own Host.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts or LOCAL_HOSTS)
+
+    def _login_required() -> bool:
+        if require_login is not None:
+            return require_login
+        with open_store() as store:
+            return store.count_users() > 0
+
+    def _session_user(token: str) -> str | None:
+        with open_store() as store:
+            return store.session_user(token_hash(token), SESSION_IDLE_MINUTES, SESSION_MAX_HOURS)
+
+    def _cookie_name(request: Request) -> str:
+        # Over https the __Host- prefix makes browsers refuse the cookie from other (sub)domains.
+        return COOKIE_HTTPS if request.url.scheme == "https" else COOKIE
+
+    def _session_token(request: Request) -> str:
+        return request.cookies.get(_cookie_name(request), "")
+
+    async def _sign_in_gate(request: Request):
+        """None if the request may proceed (and request.state.user is set), else the response."""
+        request.state.user = None
+        request.state.login = False
+        p = request.url.path
+        if p in PUBLIC_PATHS or p.startswith(PUBLIC_PREFIXES):
+            return None
+        if not await run_in_threadpool(_login_required):
+            return None
+        request.state.login = True
+        token = _session_token(request)
+        user = await run_in_threadpool(_session_user, token) if token else None
+        if user:
+            request.state.user = user
+            return None
+        if request.method in ("GET", "HEAD") and not _wants_json(request):
+            target = p + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login?{urlencode({'next': _safe_next(target, '/')})}", status_code=303)
+        if _wants_json(request):
+            return JSONResponse({"error": "Your session has ended. Sign in again."}, status_code=401)
+        return PlainTextResponse("sign-in required", status_code=401)
 
     @app.middleware("http")
     async def csrf_guard(request: Request, call_next):
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
             response = PlainTextResponse("cross-site request refused", status_code=403)
         else:
-            try:
-                response = await call_next(request)
-            except FormTooLarge:
-                response = PlainTextResponse("form too large", status_code=413)
+            response = await _sign_in_gate(request)
+            if response is None:
+                try:
+                    response = await call_next(request)
+                except FormTooLarge:
+                    response = PlainTextResponse("form too large", status_code=413)
         response.headers.update(SECURITY_HEADERS)
         return response
 
@@ -301,17 +368,98 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
                       findings=found, advisories={adv.id: adv}, labels=STATUS_LABELS,
                       statuses=FINDING_STATUSES, here=f"/advisories/{adv.id}")
 
+    def _login_page(request: Request, status: int = 200, **ctx) -> HTMLResponse:
+        ctx.setdefault("next", _safe_next(request.query_params.get("next"), "/"))
+        return templates.TemplateResponse(request, "login.html", {"error": "", "username": "", **ctx},
+                                          status_code=status)
+
+    @page("/login", response_class=HTMLResponse)
+    async def login_form(request: Request):
+        if not await run_in_threadpool(_login_required):
+            return RedirectResponse("/", status_code=303)
+        token = _session_token(request)
+        if token and await run_in_threadpool(_session_user, token):
+            return RedirectResponse(_safe_next(request.query_params.get("next"), "/"), status_code=303)
+        return _login_page(request)
+
+    def _check_login(username: str, password: str) -> int | None:
+        with open_store() as store:
+            user = store.get_user(username)
+            ok = verify_password(password, user["password_hash"] if user else None)
+            if user is None or not ok:
+                return None
+            if needs_rehash(user["password_hash"]):  # upgrade hashes made with older settings
+                store.update_password_hash(user["id"], hash_password(password))
+            return user["id"]
+
+    def _start_session(user_id: int, old_token: str) -> str:
+        token, hashed = new_session_token()  # always a fresh token: no session fixation
+        with open_store() as store:
+            if old_token:
+                store.delete_session(token_hash(old_token))
+            store.create_session(user_id, hashed)
+        return token
+
+    @app.post("/login")
+    async def login(request: Request):
+        form = await _read_form(request)
+        username = (form.get("username") or [""])[0].strip()[:64]
+        password = (form.get("password") or [""])[0]
+        nxt = _safe_next((form.get("next") or [None])[0], "/")
+        client = request.client.host if request.client else "?"
+        wait = throttle.begin(client, username)  # counted now, cleared on success
+        if wait:
+            log.warning("sign-in throttled: user=%r client=%s", username, client)
+            minutes = max(1, round(wait / 60))
+            return _login_page(request, 429, next=nxt, username=username,
+                               error=f"Too many attempts. Try again in {minutes} minute{'' if minutes == 1 else 's'}.")
+        if not LOGIN_SLOTS.acquire(blocking=False):
+            throttle.cancel(client, username)  # no password was checked: not a failed attempt
+            log.warning("sign-in refused, server busy: user=%r client=%s", username, client)
+            return _login_page(request, 503, next=nxt, username=username,
+                               error="The server is busy. Try again in a few seconds.")
+        try:
+            user_id = await run_in_threadpool(_check_login, username, password[:MAX_PASSWORD]) if username else None
+        finally:
+            LOGIN_SLOTS.release()
+        if user_id is None:
+            log.warning("sign-in failed: user=%r client=%s", username, client)
+            return _login_page(request, 401, next=nxt, username=username, error="Wrong username or password.")
+        throttle.succeeded(client, username)
+        token = await run_in_threadpool(_start_session, user_id, _session_token(request))
+        log.info("sign-in: user=%r client=%s", username, client)
+        response = RedirectResponse(nxt, status_code=303)
+        # No Max-Age/Expires: the cookie ends with the browser session; the server enforces the limits.
+        response.set_cookie(_cookie_name(request), token, path="/", httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https")
+        return response
+
+    def _end_session(token: str) -> None:
+        with open_store() as store:
+            store.delete_session(token_hash(token))
+
+    @app.post("/logout")
+    async def logout(request: Request):
+        token = _session_token(request)
+        if token:
+            await run_in_threadpool(_end_session, token)
+            log.info("sign-out: user=%r", getattr(request.state, "user", None))
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(_cookie_name(request), path="/", httponly=True, samesite="strict",
+                               secure=request.url.scheme == "https")
+        return response
+
     @page("/healthz")
     def healthz():
         with open_store() as store:
             ok = store.ping()
         return PlainTextResponse("ok" if ok else "database unavailable", status_code=200 if ok else 503)
 
-    def _update_rule_status(rule_id: int, status: str) -> tuple[bool, str]:
+    def _update_rule_status(rule_id: int, status: str, actor: str = "") -> tuple[bool, str]:
         with open_store() as store:
             rule = store.get_rule(rule_id)
             previous = rule.status if rule else ""
-            return store.set_rule_status(rule_id, status), previous
+            return store.set_rule_status(rule_id, status, actor), previous
 
     @app.post("/rules/{rule_id}/status")
     async def set_rule_status(request: Request, rule_id: int):
@@ -320,7 +468,7 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
         if status not in ("validated", "rejected", "review"):
             raise HTTPException(status_code=400, detail="Invalid rule status.")
         try:
-            ok, previous = await run_in_threadpool(_update_rule_status, rule_id, status)
+            ok, previous = await run_in_threadpool(_update_rule_status, rule_id, status, request.state.user or "")
         except ValueError as e:
             if _wants_json(request):
                 return JSONResponse({"error": str(e)}, status_code=400)
@@ -401,16 +549,18 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
             rule = store.get_rule(f.rule_db_id)
             adv = store.get_advisory(f.advisory_id)
             others = [o for o in store.list_findings(advisory_id=f.advisory_id) if o.id != f.id][:10]
+            triaged_by, triaged_at = store.triage_info(f.id)
             shell = _shell(store)
         code = _code_lines(f)
         return render(request, "finding.html", nav="findings", shell=shell, f=f, rule=rule, advisory=adv,
                       others=others, statuses=FINDING_STATUSES, labels=STATUS_LABELS, code=code,
+                      triaged_by=triaged_by, triaged_at=triaged_at,
                       here=f"/findings/{finding_id}")
 
-    def _update_status(finding_id: int, status: str) -> tuple[bool, str, dict]:
+    def _update_status(finding_id: int, status: str, actor: str = "") -> tuple[bool, str, dict]:
         with open_store() as store:
             before = store.get_finding(finding_id)
-            ok = store.set_finding_status(finding_id, status)
+            ok = store.set_finding_status(finding_id, status, actor)
             everything = store.list_findings()
         counts = {s: sum(f.status == s for f in everything) for s in FINDING_STATUSES}
         return ok, before.status if before else "", counts
@@ -422,7 +572,7 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
         status = (form.get("status") or [""])[0]
         if status not in FINDING_STATUSES:
             raise HTTPException(status_code=400, detail="Invalid finding status.")
-        ok, previous, counts = await run_in_threadpool(_update_status, finding_id, status)
+        ok, previous, counts = await run_in_threadpool(_update_status, finding_id, status, request.state.user or "")
         if not ok:
             raise HTTPException(status_code=404, detail=f"Finding #{finding_id} does not exist.")
         if _wants_json(request):

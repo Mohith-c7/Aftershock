@@ -75,7 +75,7 @@ runs:
       # -I: isolated mode, so modules in the checked-out repo (e.g. a planted pip/ or json.py)
       # can never shadow the real ones. Semgrep is pinned for reproducible results.
       working-directory: ${{ runner.temp }}
-      run: python -I -m pip install --quiet "semgrep==1.186.0"
+      run: python -I -m pip install --quiet "semgrep==1.186.0" "pyyaml==6.0.2"
 
     - name: Run Aftershock rule pack
       shell: bash
@@ -86,6 +86,7 @@ runs:
         NEW_ONLY: ${{ inputs.new-only }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BUNDLED: ${{ github.action_path }}/rules/aftershock-rules.yaml
+        CHECK_PACK: ${{ github.action_path }}/action/check_pack.py
         FEED_URL: https://raw.githubusercontent.com/Mohith-c7/Aftershock/main/rules/aftershock-rules.yaml
       run: |
         set -euo pipefail
@@ -93,8 +94,12 @@ runs:
           latest)
             # The feed may be newer than this Action version: if it cannot be downloaded, or the
             # Semgrep pinned above cannot load it, fall back to the pack bundled with this version.
-            if curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+            # The feed is checked against Aftershock's rule policy like any other pack: whoever can
+            # change it must not be able to make your CI load remote configs or read secret files.
+            if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                 --retry 3 --max-time 60 --max-filesize 20000000 \
                  --output "$RUNNER_TEMP/aftershock-rules.yml" -- "$FEED_URL" \
+               && python -I "$CHECK_PACK" "$RUNNER_TEMP/aftershock-rules.yml" \
                && semgrep scan --validate --quiet --metrics=off --config "$RUNNER_TEMP/aftershock-rules.yml"; then
               RULES="$RUNNER_TEMP/aftershock-rules.yml"
             else
@@ -110,10 +115,16 @@ runs:
             exit 1
             ;;
           https://*)
-            curl --fail --silent --show-error --location --output "$RUNNER_TEMP/aftershock-rules.yml" -- "$RULES"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --retry 3 --max-time 60 --max-filesize 20000000 \
+              --output "$RUNNER_TEMP/aftershock-rules.yml" -- "$RULES"
             RULES="$RUNNER_TEMP/aftershock-rules.yml"
             ;;
         esac
+        if ! python -I "$CHECK_PACK" "$RULES"; then
+          echo "::error::The rule pack breaks Aftershock's rule policy (see the reasons above); not running it."
+          exit 1
+        fi
         echo "Aftershock rule pack: $(grep -cE '^[[:space:]]*- id:' "$RULES" || true) rule(s)"
         # Semgrep prefixes rule ids with the pack's directory when the pack is outside the working
         # directory, so the same finding would get a different id (and a new code-scanning alert)

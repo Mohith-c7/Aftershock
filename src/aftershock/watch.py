@@ -169,6 +169,12 @@ def _process(vuln_id: str, store: Store, settings: Settings, llm: LLM, targets: 
             log.warning("scan of %s failed: %s", target, e)
 
 
+def _slack_escape(text: str) -> str:
+    """Advisory text is written by whoever filed the advisory: keep it from becoming Slack markup
+    (<!channel> pings, disguised <https://evil|links>)."""
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def notify(webhook: str, report: WatchReport, advisories: dict | None = None) -> bool:
     """POST a summary to a Slack-compatible incoming webhook (`text`), with the findings as
     structured JSON too for other receivers. Returns False (and logs) when delivery fails."""
@@ -177,7 +183,7 @@ def notify(webhook: str, report: WatchReport, advisories: dict | None = None) ->
     for f in report.new_findings[:20]:
         adv = (advisories or {}).get(f.advisory_id)
         what = f" ({adv.package}: {adv.summary[:80]})" if adv and adv.summary else ""
-        lines.append(f"- {f.advisory_id}{what} in {f.target} at {f.path}:{f.start_line}")
+        lines.append(_slack_escape(f"- {f.advisory_id}{what} in {f.target} at {f.path}:{f.start_line}"))
     if len(report.new_findings) > 20:
         lines.append(f"... and {len(report.new_findings) - 20} more")
     if report.rules_review:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 import time
 from enum import Enum
 from pathlib import Path
@@ -632,8 +633,17 @@ def review_rule(rule_db_id: int = typer.Argument(..., help="Rule number (see `af
 
 
 @app.command()
-def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Start the triage dashboard (local use; it has no login)."""
+def serve(host: str = "127.0.0.1", port: int = 8000,
+          allow_no_login: bool = typer.Option(False, "--allow-no-login",
+                                              help="Serve on a network address even with no accounts (not recommended)"),
+          trust_proxy: str = typer.Option(None, "--trust-proxy",
+                                           help="IP address of your https reverse proxy, if it is not on this "
+                                                "computer: its X-Forwarded-For / -Proto headers are then used, so "
+                                                "sign-in throttling sees real clients and cookies are Secure")) -> None:
+    """Start the triage dashboard.
+
+    On this computer only (the default) it asks for a sign-in once an account exists. To share it
+    with a team (--host 0.0.0.0), first create accounts with `aftershock user add`."""
     try:
         import uvicorn
 
@@ -641,10 +651,22 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     except ImportError:
         typer.secho("The dashboard needs the web extra: pip install 'aftershock[web]'", fg="red")
         raise typer.Exit(1)
-    allowed = None  # localhost names only (blocks DNS rebinding)
+    allowed, require_login = None, None  # localhost names only (blocks DNS rebinding); login once accounts exist
     if host not in ("127.0.0.1", "localhost", "::1"):
-        typer.secho(f"warning: serving on {host} exposes findings to your network; the dashboard has no login",
-                    fg="yellow")
+        users = _store().count_users()
+        if not users and not allow_no_login:
+            typer.secho(f"Refusing to serve on {host}: anyone on your network could read and change findings.\n"
+                        "Create an account first:  aftershock user add <name>\n"
+                        "(or pass --allow-no-login if this network is trusted)", fg="red")
+            raise typer.Exit(1)
+        if users:
+            require_login = True  # stays locked even if every account is later removed
+            typer.secho(f"Sign-in required ({users} account(s)). Passwords travel unencrypted over plain http: "
+                        "put the dashboard behind an https reverse proxy before using it beyond a trusted network.",
+                        fg="yellow")
+        else:
+            typer.secho(f"warning: serving on {host} with no sign-in; anyone who can reach it can change findings",
+                        fg="yellow")
         allowed = ["*"]
     import socket
 
@@ -656,7 +678,109 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
                     f"Try `aftershock serve --port {port + 1}`.", fg="red")
         raise typer.Exit(1) from None
     typer.echo(f"Dashboard: http://{'[' + host + ']' if ':' in host else host}:{port}/  (Ctrl+C to stop)")
-    uvicorn.run(create_app(allowed_hosts=allowed), host=host, port=port, log_level="warning")
+    # Forwarded headers are believed only from this computer (a local proxy) or --trust-proxy.
+    if trust_proxy:
+        import ipaddress
+
+        try:
+            ipaddress.ip_network(trust_proxy, strict=False)
+        except ValueError:
+            typer.secho(f"--trust-proxy needs an IP address or network (got {trust_proxy!r}); trusting "
+                        "everyone would let any client fake its address", fg="red")
+            raise typer.Exit(1) from None
+    proxies = "127.0.0.1" + (f",{trust_proxy}" if trust_proxy else "")
+    uvicorn.run(create_app(allowed_hosts=allowed, require_login=require_login), host=host, port=port,
+                log_level="warning", proxy_headers=True, forwarded_allow_ips=proxies)
+
+
+user_app = typer.Typer(help="Dashboard accounts (once one exists, the dashboard asks for a sign-in).",
+                       no_args_is_help=True)
+app.add_typer(user_app, name="user")
+
+
+def _read_new_password(from_stdin: bool, username: str = "") -> str:
+    from .auth import check_password
+
+    if from_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        password = typer.prompt("Password", hide_input=True)
+        if typer.prompt("Repeat password", hide_input=True) != password:
+            typer.secho("The passwords do not match.", fg="red")
+            raise typer.Exit(1)
+    try:
+        return check_password(password, username)
+    except ValueError as e:
+        typer.secho(str(e), fg="red")
+        raise typer.Exit(1) from None
+
+
+@user_app.command("add")
+def user_add(name: str,
+             password_stdin: bool = typer.Option(False, "--password-stdin", help="Read the password from stdin (scripts)")) -> None:
+    """Create a dashboard account (asks for a password: at least 15 characters; a few words work well)."""
+    from .auth import check_username, hash_password
+
+    try:
+        name = check_username(name)
+    except ValueError as e:
+        typer.secho(str(e), fg="red")
+        raise typer.Exit(1) from None
+    store = _store()
+    if store.get_user(name) is not None:
+        typer.secho(f"Account {name!r} already exists (change its password with `aftershock user passwd {name}`).",
+                    fg="red")
+        raise typer.Exit(1)
+    first = store.count_users() == 0
+    try:
+        store.add_user(name, hash_password(_read_new_password(password_stdin, name)))
+    except ValueError as e:
+        typer.secho(str(e), fg="red")
+        raise typer.Exit(1) from None
+    typer.secho(f"Created account {name}.", fg="green")
+    if first:
+        typer.echo("The dashboard now asks for a sign-in (restart `aftershock serve` if it is running on a network address).")
+
+
+@user_app.command("passwd")
+def user_passwd(name: str,
+                password_stdin: bool = typer.Option(False, "--password-stdin", help="Read the password from stdin")) -> None:
+    """Set a new password for an account (signs it out everywhere)."""
+    from .auth import hash_password
+
+    store = _store()
+    if store.get_user(name) is None:
+        typer.secho(f"No account {name!r}.", fg="red")
+        raise typer.Exit(1)
+    store.set_password(name, hash_password(_read_new_password(password_stdin, name)))
+    typer.secho(f"Password changed for {name}; their sessions were signed out.", fg="green")
+
+
+@user_app.command("remove")
+def user_remove(name: str, yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation")) -> None:
+    """Delete an account and sign it out."""
+    store = _store()
+    if store.get_user(name) is None:
+        typer.secho(f"No account {name!r}.", fg="red")
+        raise typer.Exit(1)
+    last = store.count_users() == 1
+    if not yes:
+        warn = " It is the last account: a dashboard on this computer will no longer ask for a sign-in." if last else ""
+        typer.confirm(f"Delete account {name}?{warn}", abort=True)
+    store.remove_user(name)
+    typer.secho(f"Deleted account {name}.", fg="green")
+
+
+@user_app.command("list")
+def user_list() -> None:
+    """Show the dashboard accounts."""
+    users = _store().list_users()
+    if not users:
+        typer.echo("No accounts: the dashboard does not ask for a sign-in (and refuses network addresses).")
+        return
+    for u in users:
+        last = u["last_login_at"] or "never"
+        typer.echo(f"  {u['username']:<24} created {u['created_at']}  last sign-in {last}")
 
 
 def _check(ok: bool | None, label: str, detail: str = "") -> None:

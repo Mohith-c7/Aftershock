@@ -24,8 +24,8 @@ log = logging.getLogger(__name__)
 # then optional ".patch"/".diff", a trailing "/", and "?query" or "#anchor"; nothing else.
 COMMIT_URL_RE = re.compile(
     r"^(?:https?://)?(?:"
-    r"(?:www\.)?github\.com/(?P<owner>[^/\s?#]+)/(?P<repo>[^/\s?#]+)/(?:commits?|pull/\d+/commits)/"
-    r"|api\.github\.com/repos/(?P<api_owner>[^/\s?#]+)/(?P<api_repo>[^/\s?#]+)/commits/"
+    r"(?:www\.)?github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/(?:commits?|pull/\d+/commits)/"
+    r"|api\.github\.com/repos/(?P<api_owner>[A-Za-z0-9_.-]+)/(?P<api_repo>[A-Za-z0-9_.-]+)/commits/"
     r")(?P<sha>[0-9a-f]{7,40})(?:\.(?:patch|diff))?/?(?:[?#]\S*)?$",
     re.IGNORECASE,
 )

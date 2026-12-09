@@ -156,6 +156,34 @@ budget, a findings inbox (search, sort, severity, confirm / dismiss), and detail
 matched code, why a rule fired, and every validation check a rule passed. It works offline (no fonts
 or scripts from the network), follows your light / dark setting, and works down to phone width.
 
+**Sharing it with a team.** Create accounts, then serve on a network address:
+```bash
+aftershock user add alice            # asks for a password (15+ characters; a few words work well)
+aftershock serve --host 0.0.0.0      # now everyone signs in; triage records who changed what
+aftershock user passwd alice         # new password, signs alice out everywhere
+aftershock user remove alice
+```
+Without accounts `serve` refuses a network address. Put the dashboard behind an https reverse proxy
+before using it beyond a trusted network: over plain http passwords travel unencrypted. If the
+proxy runs on another machine, pass its address with `--trust-proxy 10.0.0.5` so the dashboard
+sees real client addresses and marks the cookie `Secure`. Every account can triage findings and
+accept or retire rules (there are no roles), so give accounts only to people you trust with that.
+
+How sign-in is protected (following the OWASP authentication, session and password-storage cheat
+sheets and NIST SP 800-63B rev 4):
+- Passwords are hashed with scrypt at OWASP's recommended strength, with a random salt per account.
+  Older, weaker hashes are upgraded at the next sign-in. Passwords need 15+ characters; common
+  ones and ones built from the username or this tool's name are refused. There are no "must
+  contain a symbol" rules.
+- A sign-in gets a fresh random session token; the database stores only its SHA-256, so a copy of
+  the database cannot be used to sign in. The cookie is HttpOnly, SameSite=Strict, ends when the
+  browser closes, and over https is `Secure` with the `__Host-` prefix. Sessions end after 30
+  minutes idle or 8 hours in total, enforced on the server. Signing out or a password change ends
+  them at once.
+- Wrong username and wrong password get the same message and take the same time. Repeated
+  failures from one client are slowed down, without locking the real user out. Sign-ins,
+  failures and sign-outs are logged; passwords never are.
+
 ## Measure it
 On 20 real advisories (`examples/bench-20.txt`, 10 PyPI + 10 npm) Claude produced a validated rule
 for all 20, 6 after repair rounds, for about $3.40 in total; the breadth check flagged 3 of the 22
@@ -168,7 +196,7 @@ aftershock noise-check        # rules vs 8 clean, popular projects; ones that fi
 ```
 
 ## Commands
-`doctor` · `ingest` · `hunt` · `review-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve`
+`doctor` · `ingest` · `hunt` · `review-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve` · `user`
 — see `aftershock <command> --help`.
 
 Exit codes: `0` success · `1` an error (network, a scan target that could not be fetched or
@@ -190,7 +218,7 @@ Findings are remembered per advisory, target, file and line. A finding whose cod
 added above it) keeps its triage status: it is matched to the earlier finding by its snippet.
 `aftershock serve` binds to 127.0.0.1, refuses other Host headers and cross-site form posts, forbids
 framing (clickjacking), and has `/healthz` for uptime checks. Rules can be retired or re-enabled
-from their page. It has no login, so do not expose it on a shared network.
+from their page. Once an account exists it asks for a sign-in (see *Sharing it with a team*).
 
 ## Project layout
 ```

@@ -29,6 +29,14 @@
         <a class="nav-item export" href="/export/rules.yaml" download>{{ icon("download") }}<span class="label">Rule pack (Semgrep)</span></a>
         <a class="nav-item export" href="/export/findings.sarif" download>{{ icon("download") }}<span class="label">SARIF report</span></a>
       </nav>
+      {%- set who = request.state.user if request is defined and request.state.user is defined else none %}
+      {%- if who %}
+      <div class="account">
+        <span class="avatar" aria-hidden="true">{{ who[:1]|upper }}</span>
+        <span class="account-name" title="Signed in as {{ who }}"><span class="visually-hidden">Signed in as </span>{{ who }}</span>
+        <form method="post" action="/logout"><button type="submit" class="btn btn-icon btn-sm" aria-label="Sign out" title="Sign out">{{ icon("logout") }}</button></form>
+      </div>
+      {%- endif %}
       <div class="sidebar-foot">
         <button type="button" class="btn btn-subtle btn-sm" data-open-shortcuts aria-keyshortcuts="?">Shortcuts <span class="kbd" style="display:inline-block">?</span></button>
         <div class="theme-switch" role="group" aria-label="Theme">
