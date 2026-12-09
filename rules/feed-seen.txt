@@ -1,0 +1,3 @@
+# Rule ids the rule feed has already proposed. `aftershock export --seen` never adds
+# these again, so a rule removed in review stays removed. Delete a line to allow it again.
+aftershock.ghsa-xc3p-ff3m-f46v.unnormalized-request-path-matched

@@ -1,0 +1,163 @@
+# Aftershock rule feed.
+#
+# On a schedule, follows new PyPI / npm advisories, lets Claude draft a Semgrep rule for each fix,
+# keeps only rules that pass validation, and opens (or updates) one pull request that adds them to
+# rules/aftershock-rules.yaml. Merging that pull request publishes the rules: the Aftershock
+# GitHub Action downloads that file from main by default.
+#
+# Setup (once, in the repository settings):
+#   - Secret ANTHROPIC_API_KEY: the Claude API key. Without it this workflow does nothing.
+#   - Optional variable AFTERSHOCK_MAX_DAILY_COST: USD of Claude usage per UTC day (default 2).
+#   - Actions > General > "Allow GitHub Actions to create and approve pull requests".
+#
+# State: the watcher's position and today's spend live in the Aftershock database, which is kept
+# between runs in the Actions cache. If the cache is evicted, the next run starts watching from
+# "now" again; rules already in the pack are never lost (the export merges into the file), and
+# rules/feed-seen.txt keeps rules removed in review from coming back.
+
+name: rule-feed
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Max advisories per ecosystem in this run
+        default: "20"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rule-feed
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # Forks and copies of this repository do not run the feed.
+    if: github.repository == 'Mohith-c7/Aftershock'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.key.outputs.ready }}
+    steps:
+      - id: key
+        env:
+          KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::ANTHROPIC_API_KEY is not set, so the rule feed is skipped."
+          fi
+
+  feed:
+    needs: check
+    if: needs.check.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          # The token is only handed to git in the last step, not to the watcher, which clones
+          # and scans third-party repositories.
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Aftershock and Semgrep
+        run: |
+          python -m pip install --quiet .
+          python -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/python" -m pip install --quiet "semgrep==1.186.0"
+          echo "AFTERSHOCK_SEMGREP=$RUNNER_TEMP/semgrep/bin/semgrep" >> "$GITHUB_ENV"
+
+      - name: Restore the watcher database
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
+        with:
+          path: ~/.aftershock/aftershock.db*
+          key: aftershock-feed-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: aftershock-feed-
+
+      - name: Generate and validate rules for new advisories
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AFTERSHOCK_MAX_DAILY_COST: ${{ vars.AFTERSHOCK_MAX_DAILY_COST || '2' }}
+          LIMIT: ${{ inputs.limit || '20' }}
+        run: |
+          # A failed poll (OSV or the API unreachable) keeps its place for the next run; the
+          # rules validated so far are still exported below.
+          aftershock watch --ecosystem PyPI --ecosystem npm --limit "$LIMIT" \
+            || echo "::warning::The watcher stopped early; exporting the rules it has."
+
+      - name: Save the watcher database
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
+        with:
+          path: ~/.aftershock/aftershock.db*
+          key: aftershock-feed-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Start from the open rule-feed pull request, if there is one
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: rule-feed/updates
+        run: |
+          set -euo pipefail
+          echo "main=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          gh auth setup-git
+          if [ -n "$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[].number')" ]; then
+            # Build on the branch exactly as reviewers left it, so their edits are kept.
+            git fetch --quiet --no-tags --depth=1 origin "$BRANCH"
+            git switch --quiet -C "$BRANCH" FETCH_HEAD
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update the rule pack
+        run: |
+          # --seen: a rule id the feed proposed before is never added again, so a rule removed
+          # in review (on the pull request or later on main) stays removed.
+          aftershock export --merge --out rules/aftershock-rules.yaml \
+            --held rules/held-for-review.yaml --seen rules/feed-seen.txt
+          "$AFTERSHOCK_SEMGREP" scan --validate --metrics=off --config rules/aftershock-rules.yaml
+
+      - name: Open or update the rule-feed pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: rule-feed/updates
+          OPEN: ${{ steps.base.outputs.open }}
+          MAIN_SHA: ${{ steps.base.outputs.main }}
+        run: |
+          set -euo pipefail
+          git add --intent-to-add rules/
+          if git diff --quiet -- rules/; then
+            echo "No new rules."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$OPEN" != "true" ]; then
+            git switch --quiet -c "$BRANCH"
+          fi
+          git add rules/
+          git commit --quiet -m "Rule feed: add validated rules"
+          if [ "$OPEN" = "true" ]; then
+            # No force: if a reviewer pushed in the meantime, this run fails instead of erasing
+            # their commit; the next run starts from their version.
+            git push --quiet origin "HEAD:refs/heads/$BRANCH"
+          else
+            # No open pull request: replace whatever is left of an earlier, closed one.
+            git push --quiet --force origin "HEAD:refs/heads/$BRANCH"
+          fi
+          python -I -m aftershock.feed "$MAIN_SHA" > "$RUNNER_TEMP/body.md"
+          if [ "$OPEN" = "true" ]; then
+            gh pr edit "$BRANCH" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "Rule feed: new validated rules" \
+              --body-file "$RUNNER_TEMP/body.md"
+          fi

@@ -115,32 +115,110 @@ def _rule_sort_key(rule: Rule) -> tuple[str, str, int]:
     return (rule.advisory_id, rule.rule_id, -(rule.id or 0))
 
 
-def build_rule_pack(rules: list[Rule], advisories: dict[str, Advisory]) -> str:
-    """Combine all validated rules into one Semgrep config YAML string."""
-    pack: list[dict] = []
-    seen: set[str] = set()
-    for rule in sorted((r for r in rules if r.status == "validated"), key=_rule_sort_key):
+def _policy_ok(sem_rule: dict) -> bool:
+    try:
+        check_rule_policy(sem_rule)
+    except ValueError:
+        return False  # never ship a rule that fetches remote configs or reads non-source files
+    return True
+
+
+def load_rule_pack(path: Path) -> list[dict]:
+    """The rules of an existing pack file; an empty list when the file does not exist."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    rules = data.get("rules") if isinstance(data, dict) else None
+    if not isinstance(rules, list) or not all(isinstance(r, dict) and r.get("id") for r in rules):
+        raise ValueError(f"{path} is not a Semgrep rule pack (expected a `rules:` list with ids)")
+    return rules
+
+
+def pack_rules(rules: list[Rule], advisories: dict[str, Advisory], status: str = "validated",
+               base: list[dict] | None = None, skip: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """Pack-ready rule dicts for every rule with `status`, on top of the rules of an earlier pack
+    (`base`). A rule from the database replaces a base rule with the same pack id, unless its id
+    is in `skip` (already proposed once: a person has since kept, changed or removed it). The
+    result is sorted by id, so a pack that is regenerated and committed gives small diffs."""
+    by_id: dict[str, dict] = {}
+    for sem_rule in base or []:
+        if _policy_ok(sem_rule):
+            by_id[str(sem_rule["id"])] = sem_rule
+    fresh: set[str] = set()
+    for rule in sorted((r for r in rules if r.status == status), key=_rule_sort_key):
         config = yaml.safe_load(rule.yaml) or {}
         for sem_rule in config.get("rules") or []:
-            try:
-                check_rule_policy(sem_rule)
-            except ValueError:
-                continue  # never ship a rule that fetches remote configs or reads non-source files
+            if not _policy_ok(sem_rule):
+                continue
             enriched = _enrich(sem_rule, rule, advisories.get(rule.advisory_id))
-            if enriched["id"] in seen:
-                continue  # duplicate rule for the same advisory
-            seen.add(enriched["id"])
-            pack.append(enriched)
+            if enriched["id"] in skip:
+                continue
+            if enriched["id"] in fresh:
+                continue  # an older rule with the same id for the same advisory
+            fresh.add(enriched["id"])
+            by_id[enriched["id"]] = enriched
+    if base is None:
+        return list(by_id.values())  # a fresh pack keeps the database order (advisory, rule id)
+    return [by_id[k] for k in sorted(by_id)]
+
+
+def dump_rule_pack(pack: list[dict]) -> str:
     return yaml.safe_dump({"rules": pack}, sort_keys=False, allow_unicode=True)
 
 
-def write_rule_pack(rules: list[Rule], advisories: dict[str, Advisory], out_path: Path) -> int:
-    """Write the rule pack to `out_path` and return the number of rules in it."""
-    text = build_rule_pack(rules, advisories)
+def build_rule_pack(rules: list[Rule], advisories: dict[str, Advisory]) -> str:
+    """Combine all validated rules into one Semgrep config YAML string."""
+    return dump_rule_pack(pack_rules(rules, advisories))
+
+
+def write_rule_pack(rules: list[Rule], advisories: dict[str, Advisory], out_path: Path,
+                    merge: bool = False, skip: set[str] | frozenset[str] = frozenset()) -> int:
+    """Write the rule pack to `out_path` and return the number of rules in it. With `merge`, the
+    rules already in `out_path` are kept and the database's rules are added or replace them.
+    Database rules whose pack id is in `skip` are left out."""
     out_path = Path(out_path)
+    pack = pack_rules(rules, advisories, base=load_rule_pack(out_path) if merge else None, skip=skip)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(text, encoding="utf-8")
-    return len(yaml.safe_load(text)["rules"])
+    out_path.write_text(dump_rule_pack(pack), encoding="utf-8")
+    return len(pack)
+
+
+def write_held_pack(rules: list[Rule], advisories: dict[str, Advisory], out_path: Path,
+                    published: Path | None = None, skip: set[str] | frozenset[str] = frozenset()) -> int:
+    """Write the rules held for review (status `review`) to their own pack, merged with the
+    rules already in that file, so a scheduled run never loses them. Rules that have since been
+    published in the main pack (`published`) are dropped. Returns the number of held rules; when
+    there are none and the file does not exist, nothing is written."""
+    out_path = Path(out_path)
+    pack = pack_rules(rules, advisories, status="review", base=load_rule_pack(out_path), skip=skip)
+    if published is not None:
+        live = {str(r["id"]) for r in load_rule_pack(published)}
+        pack = [r for r in pack if str(r["id"]) not in live]
+    if pack or out_path.exists():
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(dump_rule_pack(pack), encoding="utf-8")
+    return len(pack)
+
+
+def load_seen(path: Path) -> set[str]:
+    """Pack ids listed in a "seen" file (one per line, '#' comments allowed); empty if missing."""
+    path = Path(path)
+    if not path.exists():
+        return set()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return {ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")}
+
+
+SEEN_HEADER = ("# Rule ids the rule feed has already proposed. `aftershock export --seen` never adds\n"
+               "# these again, so a rule removed in review stays removed. Delete a line to allow it again.\n")
+
+
+def write_seen(path: Path, ids: set[str]) -> None:
+    """Write the "seen" file: a short header, then one pack id per line, sorted."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(SEEN_HEADER + "".join(f"{i}\n" for i in sorted(ids)), encoding="utf-8")
 
 
 def _fingerprint(rule_id: str, path: str, snippet: str) -> str:

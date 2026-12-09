@@ -81,11 +81,11 @@ post-fix 0, renamed 1); scanning flask-cors **3.0.8** reports `flask_cors/extens
 
 ## Use it in your applications
 
-**1. In CI on every pull request** — the GitHub Action runs a rule pack and shows findings in
-GitHub code scanning:
+**1. In CI on every pull request (no install, no API key)**: the GitHub Action runs the public
+Aftershock rule feed and shows findings in GitHub code scanning:
 ```yaml
 # .github/workflows/aftershock.yml
-on: [pull_request]
+on: [push, pull_request]
 permissions: { contents: read, security-events: write }
 jobs:
   variants:
@@ -93,9 +93,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Mohith-c7/Aftershock@main
-        with:
-          rules: aftershock-rules.yaml     # or an https:// URL to a published pack
 ```
+`rules:` chooses the pack: `latest` (default, the newest published feed, falling back to the
+bundled pack if the download fails), `bundled` (the pack in the Action version you pinned, for
+reproducible runs), or a path / `https://` URL to your own pack from `aftershock export`.
+Other inputs: `paths`, `fail-on-findings`, `upload`, `sarif-file`.
 
 **2. With the Semgrep you already run** — `aftershock export` produces a normal Semgrep config:
 `semgrep scan --config aftershock-rules.yaml .`
@@ -119,6 +121,28 @@ Built for running unattended:
   there are new findings.
 - **Shared database** - the watcher, scans and the dashboard can run at the same time (SQLite WAL
   mode with a 30 s wait instead of "database is locked").
+
+## The rule feed
+[`rules/aftershock-rules.yaml`](rules/aftershock-rules.yaml) is the published pack the Action
+uses. A scheduled workflow ([rule-feed.yml](.github/workflows/rule-feed.yml)) keeps it growing:
+```
+every 6 hours: new PyPI / npm advisories → aftershock watch (Claude drafts, Semgrep proves)
+   → aftershock export --merge → one pull request "Rule feed: new validated rules"
+   → a maintainer reviews and merges → every repository using the Action gets the rules
+```
+- Nothing is published without review. Rules that the breadth check finds too broad go to
+  `rules/held-for-review.yaml` instead; moving a rule's block into the main pack publishes it.
+- To reject a rule, delete its block in the pull request (or later on main). Its id stays in
+  `rules/feed-seen.txt`, so the feed never proposes it again; delete that line to allow it.
+- While the feed pull request is open, later runs add commits on top of it (never a force
+  push), so edits you push to `rule-feed/updates` are kept.
+- `export --merge` keeps the rules already in the file, so the published pack never shrinks
+  when the workflow's database is lost.
+- To run it: add the `ANTHROPIC_API_KEY` repository secret, allow GitHub Actions to create pull
+  requests (Settings → Actions → General), and optionally set the `AFTERSHOCK_MAX_DAILY_COST`
+  variable (default `2` USD per day). The first run only records the watcher's position.
+- Pull requests opened by the workflow do not trigger other workflows (a GitHub rule for
+  `GITHUB_TOKEN`), so the tests run when you push to the branch or after the merge.
 
 ## Dashboard
 `aftershock serve` opens a local dashboard: an overview with what needs triage and the watcher's
@@ -175,6 +199,8 @@ src/aftershock/
   watch.py, pipeline.py, cli.py    watcher, orchestration, CLI
   web/                             triage dashboard (FastAPI + Jinja, no JS)
 action.yml                         GitHub Action
+rules/aftershock-rules.yaml        published rule pack (the Action's default)
+.github/workflows/rule-feed.yml    scheduled rule feed: new advisories → reviewed pull request
 ```
 
 ## Tests

@@ -186,3 +186,199 @@ def test_pack_prefers_newest_rule_with_same_id():
 
     pack = _yaml.safe_load(build_rule_pack([r(1, "old"), r(2, "new")], {}))
     assert [x["message"] for x in pack["rules"]] == ["new"]
+
+
+# --- rule feed: merged packs, held rules, the published pack and the workflows ----------------
+
+REPO = Path(__file__).parents[1]
+
+
+def _rule(adv: str, rid: str, status: str = "validated", rule_id: int = 1, msg: str = "bad") -> Rule:
+    return Rule(adv, rid, "python", f"rules:\n- id: {rid}\n  pattern: f()\n  message: {msg}\n"
+                "  severity: ERROR\n  languages: [python]\n", status=status, id=rule_id)
+
+
+def test_merge_keeps_published_rules_and_adds_new_ones(tmp_path: Path):
+    from aftershock.export import load_rule_pack
+
+    out = tmp_path / "pack.yaml"
+    assert write_rule_pack([_rule("GHSA-b", "two")], {}, out) == 1
+    # Next run: a fresh database (e.g. the CI cache was evicted) with one new rule.
+    assert write_rule_pack([_rule("GHSA-a", "one")], {}, out, merge=True) == 2
+    assert [r["id"] for r in load_rule_pack(out)] == ["aftershock.ghsa-a.one", "aftershock.ghsa-b.two"]
+    # An empty database changes nothing.
+    before = out.read_text(encoding="utf-8")
+    write_rule_pack([], {}, out, merge=True)
+    assert out.read_text(encoding="utf-8") == before
+
+
+def test_merge_replaces_a_rule_with_the_same_id(tmp_path: Path):
+    from aftershock.export import load_rule_pack
+
+    out = tmp_path / "pack.yaml"
+    write_rule_pack([_rule("GHSA-a", "one", msg="old")], {}, out)
+    write_rule_pack([_rule("GHSA-a", "one", msg="new")], {}, out, merge=True)
+    assert [r["message"] for r in load_rule_pack(out)] == ["new"]
+
+
+def test_merge_drops_published_rules_that_break_the_policy(tmp_path: Path):
+    from aftershock.export import load_rule_pack
+
+    out = tmp_path / "pack.yaml"
+    out.write_text("rules:\n- id: evil\n  pattern: f()\n  message: x\n  severity: ERROR\n"
+                   "  languages: [generic]\n", encoding="utf-8")
+    write_rule_pack([_rule("GHSA-a", "one")], {}, out, merge=True)
+    assert [r["id"] for r in load_rule_pack(out)] == ["aftershock.ghsa-a.one"]
+
+
+def test_merge_refuses_a_file_that_is_not_a_pack(tmp_path: Path):
+    import pytest
+
+    out = tmp_path / "pack.yaml"
+    out.write_text("just: text\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a Semgrep rule pack"):
+        write_rule_pack([_rule("GHSA-a", "one")], {}, out, merge=True)
+
+
+def test_held_rules_are_kept_apart_and_dropped_once_published(tmp_path: Path):
+    from aftershock.export import load_rule_pack, write_held_pack
+
+    pack, held = tmp_path / "pack.yaml", tmp_path / "held.yaml"
+    rules = [_rule("GHSA-a", "one"), _rule("GHSA-b", "broad", status="review", rule_id=2)]
+    write_rule_pack(rules, {}, pack)
+    assert write_held_pack(rules, {}, held, published=pack) == 1
+    assert [r["id"] for r in load_rule_pack(pack)] == ["aftershock.ghsa-a.one"]
+    assert [r["id"] for r in load_rule_pack(held)] == ["aftershock.ghsa-b.broad"]
+    # A later run with an empty database keeps the held rule ...
+    assert write_held_pack([], {}, held, published=pack) == 1
+    # ... until a maintainer moves it into the published pack.
+    pack.write_text(pack.read_text(encoding="utf-8") + held.read_text(encoding="utf-8")
+                    .removeprefix("rules:\n"), encoding="utf-8")
+    assert write_held_pack([], {}, held, published=pack) == 0
+
+
+def test_no_held_file_is_created_when_nothing_is_held(tmp_path: Path):
+    from aftershock.export import write_held_pack
+
+    held = tmp_path / "held.yaml"
+    assert write_held_pack([_rule("GHSA-a", "one")], {}, held) == 0
+    assert not held.exists()
+
+
+def test_published_pack_is_a_valid_policy_clean_pack():
+    from aftershock.export import load_rule_pack
+    from aftershock.semgrep import check_rule_policy
+
+    rules = load_rule_pack(REPO / "rules" / "aftershock-rules.yaml")
+    assert rules, "the Action falls back to this pack, so it must never be empty"
+    for r in rules:
+        check_rule_policy(r)
+        assert r["id"].startswith("aftershock.")
+        assert r["metadata"]["aftershock"]["validation"]["after"] == 0
+
+
+def test_action_defaults_to_the_rule_feed():
+    action = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
+    rules = action["inputs"]["rules"]
+    assert rules["default"] == "latest" and rules["required"] is False
+    run = next(s for s in action["runs"]["steps"] if s.get("name") == "Run Aftershock rule pack")
+    assert run["env"]["FEED_URL"].startswith("https://raw.githubusercontent.com/Mohith-c7/Aftershock/main/rules/")
+    assert run["env"]["BUNDLED"].endswith("/rules/aftershock-rules.yaml")
+
+
+def test_rule_feed_workflow_is_hardened():
+    import re
+
+    wf = yaml.safe_load((REPO / ".github" / "workflows" / "rule-feed.yml").read_text(encoding="utf-8"))
+    assert wf["permissions"] == {"contents": "read"}
+    steps = wf["jobs"]["feed"]["steps"]
+    for step in steps:
+        assert "${{" not in step.get("run", "")  # values reach scripts through env only
+        if "uses" in step:
+            assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+    checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["persist-credentials"] is False
+    watch = next(s for s in steps if "aftershock watch" in s.get("run", ""))
+    assert "GH_TOKEN" not in watch.get("env", {}) and "GITHUB_TOKEN" not in watch.get("env", {})
+
+
+def test_published_pack_is_not_git_ignored():
+    # A bare `aftershock-rules.yaml` pattern would also hide rules/aftershock-rules.yaml, and the
+    # feed's `git add rules/` would then silently publish nothing.
+    lines = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "aftershock-rules.yaml" not in [ln.strip() for ln in lines]
+
+
+def test_seen_rules_are_not_proposed_again(tmp_path: Path):
+    from aftershock.export import load_rule_pack, load_seen, write_seen
+
+    pack, seen = tmp_path / "pack.yaml", tmp_path / "seen.txt"
+    db = [_rule("GHSA-a", "one"), _rule("GHSA-b", "two", rule_id=2)]
+    write_rule_pack(db, {}, pack, merge=True, skip=load_seen(seen))
+    write_seen(seen, {str(r["id"]) for r in load_rule_pack(pack)})
+    # Reviewers delete both rules; the next run has the same database.
+    pack.write_text("rules: []\n", encoding="utf-8")
+    write_rule_pack(db, {}, pack, merge=True, skip=load_seen(seen))
+    assert load_rule_pack(pack) == []
+    assert load_seen(seen) == {"aftershock.ghsa-a.one", "aftershock.ghsa-b.two"}
+    # A new rule is still added.
+    write_rule_pack([*db, _rule("GHSA-c", "three", rule_id=3)], {}, pack, merge=True, skip=load_seen(seen))
+    assert [r["id"] for r in load_rule_pack(pack)] == ["aftershock.ghsa-c.three"]
+
+
+def test_seen_held_rules_are_not_proposed_again(tmp_path: Path):
+    from aftershock.export import load_rule_pack, write_held_pack
+
+    held = tmp_path / "held.yaml"
+    db = [_rule("GHSA-a", "broad", status="review")]
+    write_held_pack(db, {}, held, skip={"aftershock.ghsa-a.broad"})
+    assert not held.exists()
+    write_held_pack(db, {}, held)
+    held.write_text("rules: []\n", encoding="utf-8")  # a reviewer deletes it
+    write_held_pack(db, {}, held, skip={"aftershock.ghsa-a.broad"})
+    assert load_rule_pack(held) == []
+
+
+def test_seen_file_round_trip(tmp_path: Path):
+    from aftershock.export import load_seen, write_seen
+
+    seen = tmp_path / "seen.txt"
+    assert load_seen(seen) == set()
+    write_seen(seen, {"b", "a"})
+    text = seen.read_text(encoding="utf-8")
+    assert text.startswith("#") and text.endswith("a\nb\n")
+    assert load_seen(seen) == {"a", "b"}
+
+
+def test_feed_pr_body_lists_new_changed_and_held_rules():
+    from aftershock.feed import diff_packs, pr_body
+
+    old = "rules:\n- id: keep\n  message: same\n- id: edit\n  message: old\n"
+    new = "rules:\n- id: keep\n  message: same\n- id: edit\n  message: new\n- id: fresh\n  message: x\n"
+    assert diff_packs(old, new) == (["fresh"], ["edit"])
+    body = pr_body(old, new, "", "rules:\n- id: broad\n  message: x\n")
+    assert "- `fresh`" in body and "- `edit`" in body and "- `broad`" in body
+    assert "- `keep`" not in body
+    assert pr_body(old, old, "", "").count("_none_") == 3
+
+
+def test_feed_workflow_keeps_reviewer_edits_and_rejections():
+    wf = yaml.safe_load((REPO / ".github" / "workflows" / "rule-feed.yml").read_text(encoding="utf-8"))
+    steps = {s.get("name"): s for s in wf["jobs"]["feed"]["steps"]}
+    assert "--seen rules/feed-seen.txt" in steps["Update the rule pack"]["run"]
+    base = steps["Start from the open rule-feed pull request, if there is one"]["run"]
+    assert "git switch --quiet -C \"$BRANCH\" FETCH_HEAD" in base
+    pr = steps["Open or update the rule-feed pull request"]["run"]
+    push = pr.split("git commit", 1)[1].split('if [ "$OPEN" = "true" ]; then', 1)[1]
+    when_open, _, when_new = push.partition("else")
+    assert "git push --quiet origin" in when_open and "--force" not in when_open
+    assert "git push --quiet --force origin" in when_new.split("fi", 1)[0]
+    assert "python -I -m aftershock.feed" in pr
+
+
+def test_action_falls_back_when_the_feed_cannot_be_loaded():
+    action = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
+    run = next(s for s in action["runs"]["steps"] if s.get("name") == "Run Aftershock rule pack")["run"]
+    assert "semgrep scan --validate" in run  # a feed newer than this Action falls back too
+    assert '--exclude "$PACK"' in run  # the temporary pack copy is never scanned itself
+    assert "[[:space:]]*- id:" in run

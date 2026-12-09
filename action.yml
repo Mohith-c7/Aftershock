@@ -1,7 +1,8 @@
 # Aftershock variant scan
 #
-# Runs an Aftershock rule pack (exported with `aftershock export`) with Semgrep
-# and uploads the results to GitHub code scanning as SARIF.
+# Runs an Aftershock rule pack with Semgrep and uploads the results to GitHub code
+# scanning as SARIF. By default it uses the public Aftershock rule feed: rules generated from
+# new advisories, proven against the real fix, and reviewed before they are published.
 #
 # Example workflow (.github/workflows/aftershock.yml):
 #
@@ -16,10 +17,6 @@
 #       steps:
 #         - uses: actions/checkout@v4
 #         - uses: Mohith-c7/Aftershock@main
-#           with:
-#             rules: aftershock-rules.yml   # or an https:// URL to a pack
-#             paths: src
-#             fail-on-findings: "true"
 
 name: Aftershock variant scan
 description: Scan code for variants of known vulnerabilities using an Aftershock Semgrep rule pack and upload SARIF.
@@ -29,8 +26,13 @@ branding:
 
 inputs:
   rules:
-    description: Path or https:// URL to an Aftershock rule pack YAML.
-    required: true
+    description: >-
+      Which rule pack to run. "latest" (default) downloads the newest published Aftershock rule
+      feed and falls back to the pack bundled with this Action version if the download fails;
+      "bundled" uses only the pack bundled with this Action version (reproducible); or give a
+      path or https:// URL to your own pack (from `aftershock export`).
+    required: false
+    default: latest
   paths:
     description: Space-separated paths to scan.
     required: false
@@ -73,9 +75,26 @@ runs:
         RULES: ${{ inputs.rules }}
         PATHS: ${{ inputs.paths }}
         SARIF: ${{ inputs.sarif-file }}
+        BUNDLED: ${{ github.action_path }}/rules/aftershock-rules.yaml
+        FEED_URL: https://raw.githubusercontent.com/Mohith-c7/Aftershock/main/rules/aftershock-rules.yaml
       run: |
         set -euo pipefail
         case "$RULES" in
+          latest)
+            # The feed may be newer than this Action version: if it cannot be downloaded, or the
+            # Semgrep pinned above cannot load it, fall back to the pack bundled with this version.
+            if curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+                 --output "$RUNNER_TEMP/aftershock-rules.yml" -- "$FEED_URL" \
+               && semgrep scan --validate --quiet --metrics=off --config "$RUNNER_TEMP/aftershock-rules.yml"; then
+              RULES="$RUNNER_TEMP/aftershock-rules.yml"
+            else
+              echo "::warning::Could not use the latest Aftershock rule feed; using the pack bundled with this Action version."
+              RULES="$BUNDLED"
+            fi
+            ;;
+          bundled)
+            RULES="$BUNDLED"
+            ;;
           http://*)
             echo "::error::rules URL must use https://"
             exit 1
@@ -85,9 +104,17 @@ runs:
             RULES="$RUNNER_TEMP/aftershock-rules.yml"
             ;;
         esac
+        echo "Aftershock rule pack: $(grep -cE '^[[:space:]]*- id:' "$RULES" || true) rule(s)"
+        # Semgrep prefixes rule ids with the pack's directory when the pack is outside the working
+        # directory, so the same finding would get a different id (and a new code-scanning alert)
+        # depending on where the pack came from. A copy in the working directory keeps ids stable;
+        # --exclude keeps the copy itself out of the scan.
+        PACK=".aftershock-rules-$$.yml"
+        cp -- "$RULES" "$PACK"
+        trap 'rm -f -- "$PACK"' EXIT
         # PATHS is intentionally unquoted so several space-separated paths work.
         # shellcheck disable=SC2086
-        semgrep scan --config "$RULES" --sarif --output "$SARIF" --metrics=off -- $PATHS
+        semgrep scan --config "$PACK" --exclude "$PACK" --sarif --output "$SARIF" --metrics=off -- $PATHS
 
     - name: Upload SARIF
       if: ${{ inputs.upload == 'true' }}

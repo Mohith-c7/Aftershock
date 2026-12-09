@@ -372,14 +372,36 @@ def triage(finding_id: int, status: FindingStatus = typer.Argument(..., help="Ne
 
 @app.command()
 def export(out: Path = typer.Option(Path("aftershock-rules.yaml"), help="Rule pack output path"),
-           sarif: Path = typer.Option(None, help="Also export all non-dismissed findings as SARIF")) -> None:
+           sarif: Path = typer.Option(None, help="Also export all non-dismissed findings as SARIF"),
+           merge: bool = typer.Option(False, "--merge", help="Keep the rules already in --out and add or "
+                                                             "replace the ones from this database"),
+           held: Path = typer.Option(None, help="Also write the rules held for review to this file "
+                                                "(always merged with the rules already in it)"),
+           seen: Path = typer.Option(None, help="File of rule ids already proposed: they are not added "
+                                                "again, and every exported id is recorded in it")) -> None:
     """Export validated rules as a Semgrep rule pack (works with plain `semgrep --config`)."""
-    from .export import findings_to_sarif, write_rule_pack, write_sarif
+    from .export import (
+        findings_to_sarif, load_rule_pack, load_seen, write_held_pack, write_rule_pack, write_sarif, write_seen,
+    )
 
     store = _store()
     all_rules = store.list_rules()
-    n = write_rule_pack(all_rules, _advisory_map(store), out)
+    try:
+        skip = load_seen(seen) if seen else set()
+        n = write_rule_pack(all_rules, _advisory_map(store), out, merge=merge, skip=skip)
+        if held:
+            h = write_held_pack(all_rules, _advisory_map(store), held, published=out, skip=skip)
+        if seen:
+            exported = {str(r["id"]) for r in load_rule_pack(out)}
+            if held:
+                exported |= {str(r["id"]) for r in load_rule_pack(held)}
+            write_seen(seen, skip | exported)
+    except ValueError as e:
+        typer.secho(str(e), fg="red")
+        raise typer.Exit(2) from None
     typer.echo(f"{n} validated rule(s) -> {out}")
+    if held:
+        typer.echo(f"{h} rule(s) held for review -> {held}")
     if sarif:
         write_sarif(findings_to_sarif(store.list_findings(), {r.id: r for r in all_rules}, _advisory_map(store)), sarif)
         typer.echo(f"SARIF -> {sarif}")
