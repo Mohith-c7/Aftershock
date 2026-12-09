@@ -18,7 +18,7 @@ import yaml
 
 ALLOWED_MODES = (None, "search", "taint")
 FORBIDDEN_KEYS = ("join", "extract")
-LANGUAGES = {"py", "python", "js", "javascript", "ts", "typescript"}
+LANGUAGES = {"py", "python", "js", "javascript", "ts", "typescript", "go", "golang", "java"}
 
 
 def _forbidden_key(node: object) -> str | None:
@@ -62,7 +62,7 @@ def problems(text: str) -> list[str]:
         langs = rule.get("languages")
         langs = [langs] if isinstance(langs, str) else langs
         if not isinstance(langs, list) or not langs or any(str(lang).lower() not in LANGUAGES for lang in langs):
-            out.append(f"{rid}: languages {langs!r} are not allowed (python, javascript, typescript)")
+            out.append(f"{rid}: languages {langs!r} are not allowed (python, javascript, typescript, go, java)")
     return out
 
 

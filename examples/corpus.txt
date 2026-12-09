@@ -1,6 +1,6 @@
 # Clean corpus for `aftershock noise-check --corpus examples/corpus.txt` (same as the built-in list).
 # Popular, well-maintained projects pinned to release tags; none is in examples/bench-20.txt.
-# Matches in tests/, examples/, docs/, external/, vendor/, dist/ ... are not counted (--all-files counts them).
+# Matches in tests/, examples/, docs/, external/, vendor/, dist/ ... and test files (foo_test.go, FooTest.java) are not counted (--all-files counts them).
 # Exclude more paths per project: owner/repo@tag exclude=lib/legacy,scripts
 psf/requests@v2.32.3
 pallets/flask@3.0.3
@@ -10,3 +10,7 @@ axios/axios@v1.7.7
 moment/moment@2.30.1
 jquery/jquery@3.7.1
 colinhacks/zod@v3.23.8
+spf13/cobra@v1.8.1
+go-chi/chi@v5.1.0
+google/gson@gson-parent-2.11.0
+apache/commons-lang@rel/commons-lang-3.17.0

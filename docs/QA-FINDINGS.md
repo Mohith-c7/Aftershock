@@ -125,3 +125,16 @@ CSP), redirects, CSRF / Host / framing, request size, path handling, Action expr
 | S-07 | Low | Resource use (API4) | Every page loads all findings / advisories; cost grows with the database. Only signed-in users can trigger it. | Open. Paginate when a database gets large. |
 | S-08 | Low | Components (A06) | Dependency floors allowed Starlette < 0.49.1 (StaticFiles Range DoS, reachable without sign-in) and Jinja2 < 3.1.6. | **Fixed.** Floors raised; the CI test workflow now pins Semgrep. |
 | S-09 | Low | SSRF-like (API10) | Owner / repo names from advisory links were not restricted, so a crafted advisory could shape the api.github.com path a GitHub token is sent to; the file path was not URL-quoted there. | **Fixed.** Names must be real GitHub names (no `..`, `/`, `%`) before any request, the commit-link pattern only accepts such names, and the path is quoted. |
+
+## Go and Java (live check, 2026-12-09)
+
+Two real advisories, end to end with Claude (about $0.15 in total):
+
+| Advisory | Language | Result |
+|---|---|---|
+| GHSA-6vm3-jj99-7229 (Gin logger, log injection) | Go | Validated in 1 round: matches the pre-fix code, not the fix, still matches after renaming (rename check ran, nothing skipped); breadth: no other matches in Gin. Noise check: 1 match in `go-chi/chi` `middleware/strip.go:51`, which builds a redirect URL, not a log line: a false positive, so the rule is held for review as designed. |
+| GHSA-288c-cq4h-88gq (jackson-databind, XXE) | Java | Validated in 2 rounds (one repair); rename check ran on `DOMDeserializer.java`; breadth: no other matches; silent on all 12 clean projects. |
+
+The clean-project list now has 2 Go (cobra, chi) and 2 Java (gson, commons-lang) projects, and the
+noise check skips test files that live next to code (`*_test.go`, `*Test.java`, `*IT.java`,
+`*.spec.ts`), not only test folders.

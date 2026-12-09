@@ -1,4 +1,4 @@
-"""Advisory watcher: new PyPI/npm advisories -> rules -> scan your own code.
+"""Advisory watcher: new PyPI / npm / Go / Maven advisories -> rules -> scan your own code.
 
 State (the last processed timestamp per ecosystem) is kept in the SQLite kv table, so the
 watcher can run from cron / a scheduled CI job and pick up where it left off.

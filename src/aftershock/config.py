@@ -26,9 +26,12 @@ LANGUAGE_BY_EXT = {
     ".jsx": "javascript",
     ".ts": "typescript",
     ".tsx": "typescript",
+    ".go": "go",
+    ".java": "java",
 }
 
-SUPPORTED_ECOSYSTEMS = ("PyPI", "npm")
+# OSV ecosystem names the watcher can follow (Go modules, Maven = Java).
+SUPPORTED_ECOSYSTEMS = ("PyPI", "npm", "Go", "Maven")
 
 
 @dataclass(frozen=True)

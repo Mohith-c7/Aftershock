@@ -34,7 +34,8 @@ MAX_FILE_CHARS = 15_000  # per-file cap for full "before" content
 MAX_DIFF_CHARS = 12_000  # per-file cap for the diff
 MAX_RULE_CHARS = 20_000  # a real rule is a few hundred chars; bigger means padding or a YAML bomb
 
-_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|testing)/|(^|/)test_[^/]*$|_test\.py$|\.(test|spec)\.[jt]sx?$",
+_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|testing|testdata)/|(^|/)test_[^/]*$|_test\.(py|go)$"
+                        r"|\.(test|spec)\.[jt]sx?$|[a-z0-9](?-i:Tests?)\.java$",
                         re.IGNORECASE)
 
 SYSTEM_PROMPT = """You are an expert application-security engineer who writes Semgrep rules.
@@ -53,8 +54,9 @@ How to write a rule that generalises:
 - Prefer `mode: taint`: pattern-sources (where untrusted data enters), pattern-sinks (the
   dangerous call), pattern-sanitizers (the check/escaping the fix added). In library code the
   source is often a parameter of the vulnerable function; you can express that with a source
-  pattern such as `def $F(..., $ARG, ...): ...` plus `focus-metavariable: $ARG`, or with the
-  public entry points of the library.
+  pattern such as `def $F(..., $ARG, ...): ...` (Python), `function $F(..., $ARG, ...) {...}`
+  (JavaScript), `func $F(..., $ARG $T, ...) {...}` (Go) or `$R $F(..., $T $ARG, ...) {...}` (Java)
+  plus `focus-metavariable: $ARG`, or with the public entry points of the library.
 - Anchor on stable things: library/framework APIs, dangerous functions, attribute names of the
   library's own API - not on local names or exact statement order.
 - If the bug is not a data flow (e.g. a missing check, a wrong flag, a weak regex), use normal

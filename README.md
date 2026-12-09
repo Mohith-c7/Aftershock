@@ -23,6 +23,7 @@ Existing work (e.g. Autogrep, QLCoder) proves patch → rule generation is possi
 batch of rules. Aftershock closes the loop: a **feedback-repair loop** instead of blind retries,
 **taint-mode** rules that generalise, an **overfitting check** on renamed code, plus a live
 **advisory watcher**, **variant scanning**, a **triage dashboard**, **SARIF** and a **GitHub Action**.
+Languages: Python, JavaScript / TypeScript, Go and Java.
 Details and design decisions: [docs/PLAN.md](docs/PLAN.md).
 
 ## Install
@@ -119,7 +120,7 @@ branched off, it scans everything and says so. Locally the same works with
 **2. With the Semgrep you already run** — `aftershock export` produces a normal Semgrep config:
 `semgrep scan --config aftershock-rules.yaml .`
 
-**3. As an advisory watcher** — follow new PyPI/npm advisories and scan your own repos as soon
+**3. As an advisory watcher** — follow new PyPI, npm, Go and Maven advisories (`--ecosystem Go --ecosystem Maven`; PyPI and npm by default) and scan your own repos as soon
 as a rule validates (run it from cron or a scheduled CI job):
 ```bash
 echo "acme/payments-api" >> targets.txt
@@ -201,7 +202,7 @@ for all 20, 6 after repair rounds, for about $3.40 in total; the breadth check f
 rules as possibly too broad (details in `docs/QA-FINDINGS.md`).
 ```bash
 aftershock bench examples/bench-20.txt --noise
-aftershock noise-check        # rules vs 8 clean, popular projects; ones that fire wait for review (exit 2)
+aftershock noise-check        # rules vs 12 clean, popular projects; ones that fire wait for review (exit 2)
 # per advisory: validated in N round(s) / no valid rule
 # yield: 2/3 (67%)   needed repair: 1   tokens: ...
 ```

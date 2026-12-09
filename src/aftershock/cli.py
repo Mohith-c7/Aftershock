@@ -651,6 +651,17 @@ def serve(host: str = "127.0.0.1", port: int = 8000,
     except ImportError:
         typer.secho("The dashboard needs the web extra: pip install 'aftershock-sec[web]'", fg="red")
         raise typer.Exit(1)
+    # Forwarded headers are believed only from this computer (a local proxy) or --trust-proxy.
+    if trust_proxy:
+        import ipaddress
+
+        try:
+            ipaddress.ip_network(trust_proxy, strict=False)
+        except ValueError:
+            typer.secho(f"--trust-proxy needs an IP address or network (got {trust_proxy!r}); trusting "
+                        "everyone would let any client fake its address", fg="red")
+            raise typer.Exit(1) from None
+    proxies = "127.0.0.1" + (f",{trust_proxy}" if trust_proxy else "")
     allowed, require_login = None, None  # localhost names only (blocks DNS rebinding); login once accounts exist
     if host not in ("127.0.0.1", "localhost", "::1"):
         users = _store().count_users()
@@ -673,22 +684,17 @@ def serve(host: str = "127.0.0.1", port: int = 8000,
     try:
         with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as probe:
             probe.bind((host, port))
-    except OSError:
-        typer.secho(f"Port {port} on {host} is already in use (another `aftershock serve`?). "
-                    f"Try `aftershock serve --port {port + 1}`.", fg="red")
+    except OSError as e:
+        import errno
+
+        if e.errno == errno.EADDRINUSE or getattr(e, "winerror", None) == 10048:
+            typer.secho(f"Port {port} on {host} is already in use (another `aftershock serve`?). "
+                        f"Try `aftershock serve --port {port + 1}`.", fg="red")
+        else:
+            typer.secho(f"Cannot listen on {host}:{port}: {e.strerror or e}. Try another --port "
+                        "(ports below 1024 usually need administrator rights).", fg="red")
         raise typer.Exit(1) from None
     typer.echo(f"Dashboard: http://{'[' + host + ']' if ':' in host else host}:{port}/  (Ctrl+C to stop)")
-    # Forwarded headers are believed only from this computer (a local proxy) or --trust-proxy.
-    if trust_proxy:
-        import ipaddress
-
-        try:
-            ipaddress.ip_network(trust_proxy, strict=False)
-        except ValueError:
-            typer.secho(f"--trust-proxy needs an IP address or network (got {trust_proxy!r}); trusting "
-                        "everyone would let any client fake its address", fg="red")
-            raise typer.Exit(1) from None
-    proxies = "127.0.0.1" + (f",{trust_proxy}" if trust_proxy else "")
     uvicorn.run(create_app(allowed_hosts=allowed, require_login=require_login), host=host, port=port,
                 log_level="warning", proxy_headers=True, forwarded_allow_ips=proxies)
 

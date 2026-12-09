@@ -73,7 +73,8 @@ ALLOWED_MODES = (None, "search", "taint")
 # Keys that make Semgrep load other configs (URLs, local files) or run unvetted features.
 FORBIDDEN_KEYS = ("join", "extract")
 LANGUAGE_ALIASES = {"py": "python", "python": "python", "js": "javascript", "javascript": "javascript",
-                    "ts": "typescript", "typescript": "typescript"}
+                    "ts": "typescript", "typescript": "typescript", "go": "go", "golang": "go",
+                    "java": "java"}
 JS_FAMILY = {"javascript", "typescript"}
 
 
@@ -113,7 +114,7 @@ def check_rule_policy(rule: dict, language: str = "") -> None:
         raise ValueError("`languages` must be a non-empty list")
     canon = [LANGUAGE_ALIASES.get(str(lang).lower()) for lang in langs]
     if None in canon:
-        raise ValueError(f"`languages` {langs} not supported; use python, javascript or typescript")
+        raise ValueError(f"`languages` {langs} not supported; use python, javascript, typescript, go or java")
     if language:
         allowed = JS_FAMILY if language in JS_FAMILY else {language}
         if language not in canon or not set(canon) <= allowed:

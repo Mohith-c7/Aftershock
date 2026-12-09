@@ -16,6 +16,7 @@ import tempfile
 import tokenize
 from pathlib import Path, PurePosixPath
 
+from .renamers import mutate_go, mutate_java
 from .models import FileChange, ValidationResult
 from .semgrep import (
     SemgrepError,
@@ -370,6 +371,10 @@ def mutate_identifiers(code: str, language: str) -> str:
         return _mutate_python(code)
     if language in ("javascript", "typescript", "js", "ts"):
         return _mutate_js(code)
+    if language == "go":
+        return mutate_go(code, PREFIX)
+    if language == "java":
+        return mutate_java(code, PREFIX)
     return code
 
 

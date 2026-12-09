@@ -9,6 +9,7 @@ project (rare, worth reporting) or, much more often, a rule that is too broad.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +30,10 @@ DEFAULT_CORPUS = [
     "moment/moment@2.30.1",
     "jquery/jquery@3.7.1",
     "colinhacks/zod@v3.23.8",
+    "spf13/cobra@v1.8.1",
+    "go-chi/chi@v5.1.0",
+    "google/gson@gson-parent-2.11.0",
+    "apache/commons-lang@rel/commons-lang-3.17.0",
 ]
 MAX_LOCATIONS = 10
 
@@ -38,8 +43,10 @@ DEFAULT_SKIP_DIRS = frozenset({
     "test", "tests", "__tests__", "testing", "spec", "specs", "fixtures",
     "example", "examples", "demo", "demos", "docs", "doc", "benchmark", "benchmarks",
     "external", "vendor", "vendored", "third_party", "thirdparty", "node_modules",
-    "dist", "build",
+    "dist", "build", "testdata",
 })
+# Test files that live next to the code they test (Go, Java, JS/TS, Python conventions).
+TEST_FILE = re.compile(r"(?:_test\.(?:go|py)|\.(?:test|spec)\.[jt]sx?|[a-z0-9](?:Tests?|IT)\.java)$")
 
 
 def parse_entry(line: str) -> tuple[str, list[str]]:
@@ -59,7 +66,10 @@ def ignored(path: str, excludes: list[str], skip_defaults: bool) -> bool:
     norm = path.replace("\\", "/").strip("/")
     if any(norm == e or norm.startswith(e + "/") for e in excludes):
         return True
-    return skip_defaults and any(part.lower() in DEFAULT_SKIP_DIRS for part in norm.split("/")[:-1])
+    if not skip_defaults:
+        return False
+    parts = norm.split("/")
+    return any(part.lower() in DEFAULT_SKIP_DIRS for part in parts[:-1]) or bool(TEST_FILE.search(parts[-1]))
 
 
 @dataclass
