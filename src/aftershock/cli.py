@@ -82,6 +82,60 @@ def ingest(vuln_id: str = typer.Argument(..., help="GHSA-..., PYSEC-..., or CVE-
 
 
 @app.command()
+def discover(what: str = typer.Argument(..., help="Advisory id (GHSA-..., CVE-...) or a package name"),
+             ecosystem: str = typer.Option(None, help="PyPI, npm, Go or Maven (needed for a package name)"),
+             limit: int = typer.Option(50, min=1, max=500, help="How many repositories to list"),
+             out: Path = typer.Option(None, "--out", "-o", help="Write a targets file for `scan --targets`")) -> None:
+    """List GitHub projects that depend on a package (most used first), to scan them for variants.
+
+    Give an advisory id to use its package and ecosystem:
+    `aftershock discover GHSA-xxxx-xxxx-xxxx -o targets.txt && aftershock scan --targets targets.txt`.
+    Data from the open ecosyste.ms index; only GitHub repositories are listed."""
+    from .discover import find_dependents, write_targets
+
+    exclude: set[str] = set()
+    if re.match(r"^(GHSA|CVE|PYSEC|GO|OSV|MAL|SNYK)-", what, re.IGNORECASE):
+        from .pipeline import ingest as do_ingest
+
+        store = _store()
+        vuln_id = _check_id(what)
+        adv = store.get_advisory(vuln_id)
+        if adv is None:
+            try:
+                adv = do_ingest(vuln_id, store, get_settings())
+            except httpx.HTTPError as e:
+                typer.secho(f"{vuln_id}: could not fetch ({e})", fg="red")
+                raise typer.Exit(1) from None
+        if adv is None or not adv.package:
+            typer.secho(f"{vuln_id}: no advisory with a package found", fg="red")
+            raise typer.Exit(1)
+        package, ecosystem = adv.package, ecosystem or adv.ecosystem
+        exclude = {f"{c.owner}/{c.repo}" for c in adv.fix_commits}  # the vulnerable project itself
+        label = f"dependents of {package} ({ecosystem}), from {adv.id}"
+    else:
+        if not ecosystem:
+            typer.secho("Give --ecosystem (PyPI, npm, Go or Maven) with a package name.", fg="red")
+            raise typer.Exit(1)
+        package = what
+        label = f"dependents of {package} ({ecosystem})"
+    try:
+        deps = find_dependents(package, ecosystem, limit=limit, exclude=exclude)
+    except (ValueError, httpx.HTTPError) as e:
+        typer.secho(f"Could not list dependents: {e}", fg="red")
+        raise typer.Exit(1) from None
+    if not deps:
+        typer.echo(f"No GitHub projects found that depend on {package}.")
+        return
+    typer.echo(f"{len(deps)} {label}:")
+    for d in deps:
+        extra = f"{d.downloads:,} downloads" if d.downloads else (f"{d.dependents:,} dependents" if d.dependents else "")
+        typer.echo(f"  {d.repo:<45} {d.package}" + (f"  ({extra})" if extra else ""))
+    if out:
+        write_targets(deps, out, f"aftershock discover: {label}\nScan: aftershock scan --targets {out.name}")
+        typer.echo(f"Targets written to {out}. Scan them: aftershock scan --targets {out}")
+
+
+@app.command()
 def hunt(vuln_id: str, scan: list[str] = typer.Option([], "--scan", help="Also scan these dirs / owner/repo"),
          breadth: bool = typer.Option(None, "--breadth-check/--no-breadth-check",
                                       help="Run the rule over the whole repo at the fix commit "
@@ -299,13 +353,14 @@ def _scan(targets: list[str], rules_: list[Rule], store: Store | None,
         found = [f for f in found if f.status != "dismissed"]  # triage decisions stick
         all_findings += found
         new = sum(1 for f in found if f.id is not None)
-        extra = [f"added since {diff_base} (branch point {baseline[:7]})"] if diff_base else [f"{new} new"]
+        extra = ([f"added since {diff_base} (branch point {baseline[:7]})"] if diff_base
+                 else [f"{new} new"] if store is not None else ["not saved"])
         if dismissed:
             extra.append(f"{len(dismissed)} dismissed, hidden")
         typer.echo(f"{label}: {len(found)} finding(s)" + (f" ({', '.join(extra)})" if extra else ""))
         for f in found:
             # "new" = first time seen; otherwise its triage state ("known" = seen before, untriaged)
-            tag = ("" if diff_base else "new" if f.id is not None
+            tag = ("" if diff_base or store is None else "new" if f.id is not None
                    else ("known" if f.status == "new" else f.status))
             first = f.snippet.strip().splitlines()[0][:100] if f.snippet.strip() else ""
             typer.echo(f"  [{f.advisory_id}] {f.path}:{f.start_line}  " + (f"({tag}) " if tag else "") + first)
@@ -313,7 +368,10 @@ def _scan(targets: list[str], rules_: list[Rule], store: Store | None,
 
 
 @app.command("scan")
-def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs/files, owner/repo or owner/repo@ref"),
+def scan_cmd(targets: list[str] = typer.Argument(None, help="Local dirs/files, owner/repo or owner/repo@ref"),
+             targets_file: Path = typer.Option(None, "--targets", exists=True, dir_okay=False, readable=True,
+                                               help="File with one target per line ('#' comments), e.g. from "
+                                                    "`aftershock discover`"),
              advisory: str = typer.Option(None, help="Only rules for this advisory"),
              sarif: Path = typer.Option(None, help="Also write a SARIF file"),
              fail_on_findings: bool = typer.Option(False, "--fail-on-findings",
@@ -330,6 +388,12 @@ def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs/files, ow
     With --diff-base only the findings your branch introduces are reported, so a pull request is
     not blamed for problems that were already there. Exit codes: 0 ok, 1 a target could not be
     scanned, 2 findings (with --fail-on-findings / --fail-on-new)."""
+    from .watch import load_targets
+
+    targets = list(targets or []) + load_targets(targets_file)
+    if not targets:
+        typer.secho("Nothing to scan: give targets or --targets FILE.", fg="red")
+        raise typer.Exit(1)
     store = _store()
     keep = (diff_base is None) if save is None else save
     rules_ = store.list_rules(status="validated", advisory_id=advisory)
@@ -347,7 +411,8 @@ def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs/files, ow
         raise typer.Exit(1)
     if fail_on_findings and findings:
         raise typer.Exit(2)
-    if fail_on_new and (findings if diff_base else any(f.id is not None for f in findings)):
+    # without a stored history (PR mode, --no-save) every reported finding counts as new
+    if fail_on_new and (findings if (diff_base or not keep) else any(f.id is not None for f in findings)):
         raise typer.Exit(2)
 
 

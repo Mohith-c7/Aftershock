@@ -7,6 +7,7 @@ watcher can run from cron / a scheduled CI job and pick up where it left off.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -213,4 +214,5 @@ def load_targets(targets_file: Path | None) -> list[str]:
     if not targets_file:
         return []
     lines = targets_file.read_text(encoding="utf-8").splitlines()
-    return [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+    out = [re.sub(r"\s+#.*$", "", ln).strip() for ln in lines]  # whole-line and trailing comments
+    return [ln for ln in out if ln and not ln.startswith("#")]

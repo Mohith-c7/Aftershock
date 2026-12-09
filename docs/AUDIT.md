@@ -16,7 +16,7 @@ ergonomics**, and **missed fix-commit URL shapes**.
 
 > **Status: all 7 fixed** (regression tests in `tests/test_hardening.py`):
 > 1–2 `semgrep.check_rule_policy` (modes search/taint only; no `join`/`extract`/`r2c-internal-*`;
-> languages must be python/javascript/typescript and match the advisory's language) applied when the
+> languages must be python/javascript/typescript (now also go/java) and match the advisory's language) applied when the
 > LLM's rule is normalised, at scan time and when exporting packs ·
 > 3 linear return-type pattern + 200 KB mutation cap · 4 `python -I`, install from `$RUNNER_TEMP`,
 > Semgrep pinned, actions pinned by SHA, `http://` rule URLs refused · 5 missing key → `LLMError`;
@@ -125,14 +125,19 @@ ergonomics**, and **missed fix-commit URL shapes**.
 
 ## Product gaps (not bugs — roadmap)
 
-1. Baseline / diff-aware mode for PRs (report only new findings).
-1. Negative corpus for over-broad rules: run each candidate rule on unrelated, known-safe code
-   (other files of the same repo at the fixed commit, popular packages) and reject noisy rules.
-2. Rule lifecycle: supersede, retire, version.
-3. Target discovery at scale: dependents of the affected package, top-N PyPI/npm, org-wide.
-4. Watcher: new-vs-modified records, per-poll token budget, notifications (issue/Slack/exit code).
-5. Non-GitHub fixes (GitLab, Bitbucket).
-6. Missing tests: NVD fallback, SARIF schema validation, the Action itself (scan.py and CLI exit codes are now covered).
+Status as of 2026-12-09:
+
+- **Done:** PR / diff-aware mode (`scan --diff-base`, the Action's `new-only`); negative corpus
+  (`noise-check`, 12 pinned clean projects, noisy rules held for review); rule lifecycle
+  (review / accept / retire with Undo); target discovery (`discover`: dependents of the affected
+  package); watcher budget, notifications and exit codes; dashboard sign-in; PyPI and Docker
+  packaging; Go and Java; an OWASP Top 10 / API Top 10 review (`docs/QA-FINDINGS.md`, S-01..S-09).
+- **Open:**
+  1. Non-GitHub fixes (GitLab, Bitbucket).
+  2. Roles in the dashboard (today every account can triage and accept / retire rules).
+  3. Pagination for very large finding lists (QA S-07).
+  4. Missing tests: NVD fallback, SARIF schema validation.
+  5. Rule versioning / superseding beyond retire + re-generate.
 
 ## Checked and clean
 

@@ -140,6 +140,16 @@ Built for running unattended:
 - **Shared database** - the watcher, scans and the dashboard can run at the same time (SQLite WAL
   mode with a 30 s wait instead of "database is locked").
 
+**4. Wider: the projects that depend on a vulnerable package** — the same mistake often lives in
+code that uses the library. `discover` lists the GitHub projects of packages that depend on it,
+most used first (from the open [ecosyste.ms](https://ecosyste.ms) index, no API key), as a
+targets file:
+```bash
+aftershock discover GHSA-xxxx-xxxx-xxxx -o targets.txt     # or: discover flask-cors --ecosystem PyPI
+aftershock scan --targets targets.txt --no-save            # clones each one (shallow) and scans it
+```
+Only report what you have confirmed, and report it privately to the project (see *Responsible use*).
+
 ## The rule feed
 [`rules/aftershock-rules.yaml`](rules/aftershock-rules.yaml) is the published pack the Action
 uses. A scheduled workflow ([rule-feed.yml](.github/workflows/rule-feed.yml)) keeps it growing:
@@ -208,7 +218,7 @@ aftershock noise-check        # rules vs 12 clean, popular projects; ones that f
 ```
 
 ## Commands
-`doctor` · `ingest` · `hunt` · `review-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve` · `user`
+`doctor` · `ingest` · `hunt` · `discover` · `review-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve` · `user`
 — see `aftershock <command> --help`.
 
 Exit codes: `0` success · `1` an error (network, a scan target that could not be fetched or
