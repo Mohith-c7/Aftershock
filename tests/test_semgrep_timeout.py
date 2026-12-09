@@ -20,7 +20,7 @@ def test_timeout_is_retried_without_a_per_file_limit(tmp_path, monkeypatch):
     slow = {"type": "Timeout", "level": "warn", "path": str(target), "message": "Timeout when running t"}
     calls = []
 
-    def fake_run(args, timeout):
+    def fake_run(args, timeout, cwd=None):
         calls.append(args[args.index("--timeout") + 1])
         return _proc([], [slow]) if len(calls) == 1 else _proc([hit], [])
 
@@ -42,7 +42,7 @@ def test_no_retry_without_a_timeout(tmp_path, monkeypatch):
     target = tmp_path / "a.py"
     target.write_text("x = 1\n", encoding="utf-8")
     calls = []
-    monkeypatch.setattr(semgrep, "_run", lambda args, timeout: (calls.append(1), _proc([], []))[1])
+    monkeypatch.setattr(semgrep, "_run", lambda args, timeout, cwd=None: (calls.append(1), _proc([], []))[1])
     semgrep.run_semgrep_detailed(RULE, [target])
     assert len(calls) == 1
 
@@ -54,7 +54,7 @@ def test_a_crash_is_retried_once_but_a_rule_error_is_not(tmp_path, monkeypatch):
     target.write_text("eval(x)\n", encoding="utf-8")
     calls = []
 
-    def crash_then_ok(args, timeout):
+    def crash_then_ok(args, timeout, cwd=None):
         calls.append(1)
         if len(calls) == 1:
             return subprocess.CompletedProcess([], 2, stdout="", stderr="Fatal error: worker died")
@@ -67,7 +67,7 @@ def test_a_crash_is_retried_once_but_a_rule_error_is_not(tmp_path, monkeypatch):
     calls.clear()
     rule_error = {"type": "Rule parse error", "level": "error", "message": "invalid pattern"}
 
-    def bad_rule(args, timeout):
+    def bad_rule(args, timeout, cwd=None):
         calls.append(1)
         return subprocess.CompletedProcess([], 7, stdout=json.dumps({"results": [], "errors": [rule_error]}), stderr="")
 

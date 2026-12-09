@@ -97,7 +97,13 @@ jobs:
 `rules:` chooses the pack: `latest` (default, the newest published feed, falling back to the
 bundled pack if the download fails), `bundled` (the pack in the Action version you pinned, for
 reproducible runs), or a path / `https://` URL to your own pack from `aftershock export`.
-Other inputs: `paths`, `fail-on-findings`, `upload`, `sarif-file`.
+Other inputs: `paths`, `fail-on-findings`, `upload`, `sarif-file`, `new-only`.
+
+**PR mode.** In pull requests the Action reports only the findings the pull request *adds*
+(`new-only: auto`, the default): a bug that was already in the base branch, even if the PR moves
+it, is not blamed on the PR. It fetches the git history it needs; if it cannot find where the PR
+branched off, it scans everything and says so. Locally the same works with
+`aftershock scan . --diff-base origin/main` (findings are not stored for triage unless `--save`).
 
 **2. With the Semgrep you already run** — `aftershock export` produces a normal Semgrep config:
 `semgrep scan --config aftershock-rules.yaml .`

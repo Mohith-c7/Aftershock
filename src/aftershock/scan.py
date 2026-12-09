@@ -14,7 +14,7 @@ import yaml
 
 from .db import Store
 from .models import Finding, Rule
-from .semgrep import check_rule_policy, run_semgrep
+from .semgrep import SemgrepError, check_rule_policy, run_semgrep
 
 log = logging.getLogger("aftershock")
 
@@ -195,12 +195,29 @@ def code_context(path: Path, start: int, end: int) -> str:
     return json.dumps({"start": first, "lines": chunk}) if chunk else ""
 
 
+def merge_base(root: Path, base_ref: str) -> str:
+    """The commit where the current branch of the checkout at `root` split off `base_ref`.
+    Raises ValueError with a hint when `root` is no git checkout or `base_ref` is unknown."""
+    if not _valid_ref(base_ref):
+        raise ValueError(f"invalid ref: {base_ref}")
+    where = root if root.is_dir() else root.parent
+    try:
+        sha = _git("-C", str(where), "merge-base", "--", base_ref, "HEAD").strip()
+    except ValueError as e:
+        raise ValueError(f"cannot compare with {base_ref}: {e} (is this a git checkout, and is "
+                         f"{base_ref} fetched? In CI, check out with fetch-depth: 0)") from None
+    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        raise ValueError(f"cannot compare with {base_ref}: no common history with HEAD")
+    return sha
+
+
 def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = None,
-              exclude: list[Path] | None = None) -> list[Finding]:
+              exclude: list[Path] | None = None, baseline: str | None = None) -> list[Finding]:
     """Run all `rules` over `root` once. Returns findings (new ones are saved if a store is given;
     findings already in the store keep `id=None` and carry their stored triage status).
     Directories in `exclude` (e.g. Aftershock's own data dir, which holds vulnerable pre-fix files)
-    are never scanned."""
+    are never scanned. With `baseline` (a commit SHA, see merge_base) only findings that are not
+    already present at that commit are returned: what a pull request or branch introduces."""
     rules = latest_rules([r for r in rules if r.id is not None and r.yaml])
     if not rules:
         return []
@@ -208,7 +225,18 @@ def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = N
     base = root.parent if root.is_file() else root  # a single-file target keeps its file name
     skip = [d for d in (exclude or []) if root.is_dir() and _inside(d, root) and not _inside(root, d)]
     patterns = [Path(d).resolve().relative_to(root.resolve()).as_posix() for d in skip]
-    matches = run_semgrep(combine_rules(rules), [root], exclude=patterns)
+    if baseline:
+        if not root.is_dir():
+            raise ValueError("comparing with a base commit needs a directory, not a single file")
+        try:
+            matches = run_semgrep(combine_rules(rules), [root], exclude=patterns, baseline=baseline, cwd=root)
+        except SemgrepError as e:
+            if "baseline" not in str(e).lower():
+                raise
+            raise ValueError("Semgrep could not compare with the base commit: it needs the history between "
+                             "the two commits (in CI, check out with fetch-depth: 0)") from None
+    else:
+        matches = run_semgrep(combine_rules(rules), [root], exclude=patterns)
     findings, seen = [], set()
     for m in matches:
         pm = _PACK_ID.search(m.rule_id)

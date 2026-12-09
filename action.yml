@@ -7,7 +7,7 @@
 # Example workflow (.github/workflows/aftershock.yml):
 #
 #   name: Aftershock
-#   on: [push, pull_request]
+#   on: [push, pull_request]      # in pull requests only findings the PR adds are reported
 #   permissions:
 #     contents: read
 #     security-events: write   # needed to upload SARIF
@@ -49,6 +49,14 @@ inputs:
     description: Fail the job if any findings were reported ("true"/"false").
     required: false
     default: "false"
+  new-only:
+    description: >-
+      Report only findings the change introduces, not ones that were already in the base branch.
+      "auto" (default) does this on pull_request events and scans everything otherwise; "true"
+      requires a pull request; "false" always scans everything. Needs git history: the Action
+      fetches it, and falls back to a full scan (with a warning) if it cannot.
+    required: false
+    default: auto
 
 outputs:
   sarif-file:
@@ -75,6 +83,8 @@ runs:
         RULES: ${{ inputs.rules }}
         PATHS: ${{ inputs.paths }}
         SARIF: ${{ inputs.sarif-file }}
+        NEW_ONLY: ${{ inputs.new-only }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
         BUNDLED: ${{ github.action_path }}/rules/aftershock-rules.yaml
         FEED_URL: https://raw.githubusercontent.com/Mohith-c7/Aftershock/main/rules/aftershock-rules.yaml
       run: |
@@ -112,9 +122,41 @@ runs:
         PACK=".aftershock-rules-$$.yml"
         cp -- "$RULES" "$PACK"
         trap 'rm -f -- "$PACK"' EXIT
+        # New-only (PR) mode: compare with the commit the pull request branched off, so a PR is
+        # not blamed for findings that were already in the base branch.
+        BASELINE=""
+        case "$NEW_ONLY" in
+          true|auto)
+            if [ -n "$BASE_SHA" ]; then
+              if ! printf '%s' "$BASE_SHA" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+                echo "::error::unexpected base commit: $BASE_SHA"; exit 1
+              fi
+              git fetch --no-tags --quiet origin "$BASE_SHA" 2>/dev/null || true
+              if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+                git fetch --no-tags --quiet --unshallow origin 2>/dev/null || true
+              fi
+              BASELINE=$(git merge-base "$BASE_SHA" HEAD 2>/dev/null || true)
+              if [ -z "$BASELINE" ]; then
+                echo "::warning::Could not find where this pull request branched off; reporting every finding."
+              fi
+            elif [ "$NEW_ONLY" = "true" ]; then
+              echo "::warning::new-only needs a pull_request event; reporting every finding."
+            fi
+            ;;
+          false) ;;
+          *) echo "::error::new-only must be auto, true or false"; exit 1 ;;
+        esac
         # PATHS is intentionally unquoted so several space-separated paths work.
         # shellcheck disable=SC2086
-        semgrep scan --config "$PACK" --exclude "$PACK" --sarif --output "$SARIF" --metrics=off -- $PATHS
+        if [ -n "$BASELINE" ]; then
+          echo "Reporting only findings added since ${BASELINE:0:7} (where this pull request branched off)."
+          if ! semgrep scan --config "$PACK" --exclude "$PACK" --sarif --output "$SARIF" --metrics=off                  --baseline-commit "$BASELINE" -- $PATHS; then
+            echo "::warning::Semgrep could not compare with the base commit; reporting every finding."
+            semgrep scan --config "$PACK" --exclude "$PACK" --sarif --output "$SARIF" --metrics=off -- $PATHS
+          fi
+        else
+          semgrep scan --config "$PACK" --exclude "$PACK" --sarif --output "$SARIF" --metrics=off -- $PATHS
+        fi
 
     - name: Upload SARIF
       if: ${{ inputs.upload == 'true' }}

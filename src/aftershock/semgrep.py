@@ -137,7 +137,7 @@ def _env() -> dict[str, str]:
     return {**env, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "SEMGREP_SEND_METRICS": "off"}
 
 
-def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
+def _run(args: list[str], timeout: int, cwd: Path | None = None) -> subprocess.CompletedProcess:
     """Run semgrep with the given args. Each run gets its own log and settings file: by default
     every Semgrep process writes to the same files in the user's home, which parallel runs
     (watcher + scans + tests) should never share."""
@@ -153,6 +153,7 @@ def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
                 errors="replace",
                 env=env,
                 timeout=timeout,
+                cwd=str(cwd) if cwd else None,
             )
         except subprocess.TimeoutExpired as exc:
             raise SemgrepError(f"semgrep timed out after {timeout}s") from exc
@@ -303,24 +304,28 @@ def _target_errors(errors: list[dict], rule_path: Path) -> list[TargetError]:
 
 
 def run_semgrep_detailed(
-    rule_yaml: str, targets: list[Path], timeout: int = 300, exclude: list[str] | None = None
+    rule_yaml: str, targets: list[Path], timeout: int = 300, exclude: list[str] | None = None,
+    baseline: str | None = None, cwd: Path | None = None,
 ) -> tuple[list[SemgrepMatch], list[TargetError]]:
     """Run a rule on target files/dirs; return (matches, per-target parse errors).
 
     Raises SemgrepError if the rule is rejected or semgrep fails. Target errors
     (e.g. "Syntax error", "PartialParsing", whatever their level) are returned
-    instead of raised: matches from such files are unreliable.
+    instead of raised: matches from such files are unreliable. With `baseline` (a commit SHA) only
+    findings that are not already present at that commit are returned; `cwd` must then be inside
+    the git checkout.
     """
     if not targets:
         return [], []
     path = _write_temp_rule(rule_yaml)
     try:
         excl = [a for p in exclude or [] for a in ("--exclude", p)]
+        base = ["--baseline-commit", baseline] if baseline else []
 
         def run(file_timeout: int) -> subprocess.CompletedProcess:
             args = ["--config", str(path), *COMMON_ARGS, "--no-git-ignore", "--timeout", str(file_timeout),
-                    *excl, "--", *map(str, targets)]
-            return _run(args, timeout=timeout)
+                    *base, *excl, "--", *map(str, targets)]
+            return _run(args, timeout=timeout, cwd=cwd)
 
         proc = run(FILE_TIMEOUT)
         if _crashed(proc):
@@ -343,11 +348,12 @@ def run_semgrep_detailed(
 
 
 def run_semgrep(rule_yaml: str, targets: list[Path], timeout: int = 300,
-                exclude: list[str] | None = None) -> list[SemgrepMatch]:
+                exclude: list[str] | None = None, baseline: str | None = None,
+                cwd: Path | None = None) -> list[SemgrepMatch]:
     """Run a rule on target files/dirs and return its matches.
 
     Raises SemgrepError if the rule is rejected or semgrep fails. Rule ids are
     returned as written in the YAML (semgrep's config-path prefix is stripped).
     Target parse errors are ignored here; use run_semgrep_detailed to see them.
     """
-    return run_semgrep_detailed(rule_yaml, targets, timeout, exclude)[0]
+    return run_semgrep_detailed(rule_yaml, targets, timeout, exclude, baseline, cwd)[0]

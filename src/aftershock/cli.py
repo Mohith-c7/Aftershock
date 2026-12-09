@@ -272,19 +272,24 @@ def show_rule(rule_db_id: int) -> None:
     typer.echo(r.yaml)
 
 
-def _scan(targets: list[str], rules_: list[Rule], store: Store) -> tuple[list, int]:
-    """Scan each target; returns (non-dismissed findings, number of targets that failed)."""
+def _scan(targets: list[str], rules_: list[Rule], store: Store | None,
+          diff_base: str | None = None) -> tuple[list, int]:
+    """Scan each target; returns (non-dismissed findings, number of targets that failed). With
+    `diff_base`, only findings a local checkout's branch adds compared with that ref are reported."""
     import subprocess
 
-    from .scan import resolve_target, scan_path
+    from .scan import merge_base, resolve_target, scan_path
     from .semgrep import SemgrepError
 
     settings = get_settings()
     all_findings, failed = [], 0
     for t in targets:
         try:
+            if diff_base and not Path(t).expanduser().exists():
+                raise ValueError("--diff-base needs a local git checkout (not owner/repo)")
             path, label = resolve_target(t, settings.cache_dir)
-            found = scan_path(path, label, rules_, store, exclude=[settings.data_dir])
+            baseline = merge_base(path, diff_base) if diff_base else None
+            found = scan_path(path, label, rules_, store, exclude=[settings.data_dir], baseline=baseline)
         except (ValueError, subprocess.CalledProcessError, SemgrepError) as e:
             typer.secho(f"{t}: scan failed: {e}", fg="red")
             failed += 1
@@ -293,13 +298,14 @@ def _scan(targets: list[str], rules_: list[Rule], store: Store) -> tuple[list, i
         found = [f for f in found if f.status != "dismissed"]  # triage decisions stick
         all_findings += found
         new = sum(1 for f in found if f.id is not None)
-        extra = [f"{new} new"]
+        extra = [f"added since {diff_base} (branch point {baseline[:7]})"] if diff_base else [f"{new} new"]
         if dismissed:
             extra.append(f"{len(dismissed)} dismissed, hidden")
         typer.echo(f"{label}: {len(found)} finding(s)" + (f" ({', '.join(extra)})" if extra else ""))
         for f in found:
             # "new" = first time seen; otherwise its triage state ("known" = seen before, untriaged)
-            tag = "new" if f.id is not None else ("known" if f.status == "new" else f.status)
+            tag = ("" if diff_base else "new" if f.id is not None
+                   else ("known" if f.status == "new" else f.status))
             first = f.snippet.strip().splitlines()[0][:100] if f.snippet.strip() else ""
             typer.echo(f"  [{f.advisory_id}] {f.path}:{f.start_line}  " + (f"({tag}) " if tag else "") + first)
     return all_findings, failed
@@ -312,18 +318,25 @@ def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs/files, ow
              fail_on_findings: bool = typer.Option(False, "--fail-on-findings",
                                                    help="Exit 2 if any (non-dismissed) finding is reported"),
              fail_on_new: bool = typer.Option(False, "--fail-on-new",
-                                              help="Exit 2 only for findings not seen in an earlier scan")) -> None:
+                                              help="Exit 2 only for findings not seen in an earlier scan"),
+             diff_base: str = typer.Option(None, "--diff-base",
+                                           help="PR mode: only report findings the current branch adds compared "
+                                                "with this ref (e.g. origin/main). Needs a local git checkout."),
+             save: bool = typer.Option(None, "--save/--no-save",
+                                       help="Store findings for triage (default: yes; no with --diff-base)")) -> None:
     """Scan code with every validated rule (or one advisory's rules).
 
-    Exit codes: 0 ok, 1 a target could not be scanned, 2 findings (with --fail-on-findings /
-    --fail-on-new)."""
+    With --diff-base only the findings your branch introduces are reported, so a pull request is
+    not blamed for problems that were already there. Exit codes: 0 ok, 1 a target could not be
+    scanned, 2 findings (with --fail-on-findings / --fail-on-new)."""
     store = _store()
+    keep = (diff_base is None) if save is None else save
     rules_ = store.list_rules(status="validated", advisory_id=advisory)
     if not rules_:
         typer.secho("No validated rules yet - generate one with `aftershock hunt <advisory>` or add your "
                     "own with `aftershock add-rule <rule.yaml> --advisory <id>`.", fg="yellow")
         raise typer.Exit(1)
-    findings, failed = _scan(targets, rules_, store)
+    findings, failed = _scan(targets, rules_, store if keep else None, diff_base)
     if sarif:
         from .export import findings_to_sarif, write_sarif
 
@@ -333,7 +346,7 @@ def scan_cmd(targets: list[str] = typer.Argument(..., help="Local dirs/files, ow
         raise typer.Exit(1)
     if fail_on_findings and findings:
         raise typer.Exit(2)
-    if fail_on_new and any(f.id is not None for f in findings):
+    if fail_on_new and (findings if diff_base else any(f.id is not None for f in findings)):
         raise typer.Exit(2)
 
 

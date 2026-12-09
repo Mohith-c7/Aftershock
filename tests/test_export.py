@@ -169,7 +169,7 @@ def test_sarif_empty():
 def test_action_yml_is_valid_and_safe():
     action = yaml.safe_load((Path(__file__).parents[1] / "action.yml").read_text(encoding="utf-8"))
     assert action["runs"]["using"] == "composite"
-    assert set(action["inputs"]) == {"rules", "paths", "sarif-file", "upload", "fail-on-findings"}
+    assert set(action["inputs"]) == {"rules", "paths", "sarif-file", "upload", "fail-on-findings", "new-only"}
     for step in action["runs"]["steps"]:
         assert "${{" not in step.get("run", "")  # no script injection via inputs
 
