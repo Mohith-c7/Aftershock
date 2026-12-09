@@ -132,7 +132,7 @@ for all 20, 6 after repair rounds, for about $3.40 in total; the breadth check f
 rules as possibly too broad (details in `docs/QA-FINDINGS.md`).
 ```bash
 aftershock bench examples/bench-20.txt --noise
-aftershock noise-check        # every active rule vs 8 clean, popular projects (exit 2 if one fires)
+aftershock noise-check        # rules vs 8 clean, popular projects; ones that fire wait for review (exit 2)
 # per advisory: validated in N round(s) / no valid rule
 # yield: 2/3 (67%)   needed repair: 1   tokens: ...
 ```

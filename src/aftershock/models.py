@@ -101,6 +101,10 @@ class ValidationResult:
     fixed_repo_matches: int = -1
     fixed_repo_locations: list[str] = field(default_factory=list)
     breadth_note: str = ""  # why the breadth check did not run (repository too large, git error)
+    # Noise check: matches in clean, popular projects (-1 = not run). Usually means "too broad".
+    corpus_matches: int = -1
+    corpus_locations: list[str] = field(default_factory=list)
+    corpus_projects: int = 0  # how many corpus projects were actually scanned
 
     @property
     def passed(self) -> bool:

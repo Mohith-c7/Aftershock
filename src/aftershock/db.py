@@ -164,8 +164,9 @@ class Store:
             return False
         if status in ("validated", "review") and not (rule.validation and rule.validation.passed):
             raise ValueError("only a rule that passed validation can be validated")
-        if status == "review" and not rule.validation.fixed_repo_matches > 0:
-            raise ValueError("only a rule the breadth check flagged can go back to review")
+        if status == "review" and not (rule.validation.fixed_repo_matches > 0
+                                       or rule.validation.corpus_matches > 0):
+            raise ValueError("only a rule the breadth or noise check flagged can go back to review")
         self.conn.execute("UPDATE rules SET status = ? WHERE id = ?", (status, rule_db_id))
         self.conn.commit()
         return True

@@ -34,7 +34,9 @@
 
 {% if rule.status == "review" %}
 <div class="notice warn" role="note">{{ state_icon("warn") }}<div><strong>This rule needs your review.</strong> It passed validation, but it also matches
-  {{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository after the fix, so it may be too broad.
+  {% if v.fixed_repo_matches > 0 %}{{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository after the fix{% endif %}
+  {%- if v.fixed_repo_matches > 0 and v.corpus_matches > 0 %} and {% endif %}
+  {%- if v.corpus_matches > 0 %}{{ v.corpus_matches }} place{{ '' if v.corpus_matches == 1 else 's' }} in clean, popular projects{% endif %}, so it may be too broad.
   Scans and the rule pack ignore it until you accept it. Look at the matches below: if they are more copies of the bug, accept it; if they are ordinary code, reject it.</div></div>
 {% endif %}
 <div class="split">
@@ -59,11 +61,16 @@
         {% endif %}
         {% if v.fixed_repo_matches >= 0 %}{{ check("ok" if v.fixed_repo_matches == 0 else "warn", "Not too broad", "Run over the whole repository at the fix commit.", n(v.fixed_repo_matches)) }}
         {% elif v.breadth_note %}{{ check("skip", "Not too broad", "Not checked: " ~ v.breadth_note ~ ".", "Not run") }}{% endif %}
+        {% if v.corpus_matches >= 0 %}{{ check("ok" if v.corpus_matches == 0 else "warn", "Quiet on clean projects", "Run over " ~ v.corpus_projects ~ " popular, well-maintained projects (noise check).", n(v.corpus_matches)) }}{% endif %}
       </ul>
       {% if v.target_error %}<div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<p>Some target files could not be analysed: {{ v.target_error }}</p></div>{% endif %}
       {% if v.fixed_repo_matches > 0 %}
       <div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<div>This rule also matches {{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository <em>after</em> the fix: either more unfixed copies of the bug, or a rule that is too broad. Review them before relying on it.
         <ul>{% for loc in v.fixed_repo_locations %}<li class="mono">{{ loc }}</li>{% endfor %}</ul></div></div>
+      {% endif %}
+      {% if v.corpus_matches > 0 %}
+      <div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<div>This rule also fires in clean, popular projects, where the bug is not expected. That usually means it is too broad; now and then it is a real variant worth reporting privately.
+        <ul>{% for loc in v.corpus_locations %}<li class="mono">{{ loc }}</li>{% endfor %}</ul>{% if v.corpus_matches > v.corpus_locations|length %}<span class="small">and {{ v.corpus_matches - v.corpus_locations|length }} more</span>{% endif %}</div></div>
       {% endif %}
       {% else %}<p class="subtle" style="padding-top: 12px;">Not validated yet.</p>{% endif %}
     </section>

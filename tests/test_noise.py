@@ -68,3 +68,53 @@ def test_default_corpus_is_pinned_and_disjoint_from_the_benchmark():
         assert tag and scan._valid_ref(tag)
         assert f"# {slug.split('/')[1].lower()}:" not in bench_text  # bench lines read "# <package>: ..."
     assert corpus.load_corpus(None) == corpus.DEFAULT_CORPUS
+
+
+# ---- B-05: noisy rules are held for review ---------------------------------------------------
+
+def _store_with_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(corpus, "checkout_for_breadth", _fake_checkout(_projects(tmp_path)))
+    monkeypatch.setenv("AFTERSHOCK_HOME", str(tmp_path / "home"))
+    store = Store(cli.get_settings().db_path)
+    rid = store.save_rule(Rule("GHSA-a", "x", "python", RULE_YAML, status="validated",
+                               validation=ValidationResult(**PASSED.__dict__)))
+    loud = tmp_path / "loud.txt"
+    loud.write_text("org/clean@v1\norg/noisy@v2\n", encoding="utf-8")
+    return store, rid, loud
+
+
+def test_noisy_rule_is_held_and_not_held_again_after_accept(tmp_path, monkeypatch):
+    store, rid, loud = _store_with_rule(tmp_path, monkeypatch)
+    res = CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
+    assert res.exit_code == 2 and "now held for review" in res.output
+    rule = store.get_rule(rid)
+    assert rule.status == "review"
+    assert rule.validation.corpus_matches == 1 and rule.validation.corpus_projects == 2
+    assert rule.validation.corpus_locations == ["org/noisy@v2:bad.py:2"]
+    # a person accepts it; the next run reports it but does not hold it again
+    assert CliRunner().invoke(cli.app, ["review-rule", str(rid), "accept"]).exit_code == 0
+    again = CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
+    assert again.exit_code == 2 and "now held" not in again.output
+    assert store.get_rule(rid).status == "validated"
+    # and an accepted noisy rule can go back to review (undo)
+    assert store.set_rule_status(rid, "review")
+
+
+def test_report_only_does_not_hold(tmp_path, monkeypatch):
+    store, rid, loud = _store_with_rule(tmp_path, monkeypatch)
+    res = CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud), "--report-only"])
+    assert res.exit_code == 2 and "held" not in res.output
+    rule = store.get_rule(rid)
+    assert rule.status == "validated" and rule.validation.corpus_matches == 1  # still recorded
+
+
+def test_noise_shows_on_rule_page(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from aftershock.web.app import create_app
+
+    store, rid, loud = _store_with_rule(tmp_path, monkeypatch)
+    CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
+    page = TestClient(create_app(cli.get_settings().db_path), base_url="http://127.0.0.1").get(f"/rules/{rid}").text
+    assert "Quiet on clean projects" in page and "1 place in clean, popular projects" in page
+    assert "org/noisy@v2:bad.py:2" in page and "Accept rule" in page

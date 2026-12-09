@@ -93,8 +93,10 @@ MAX_BREADTH_LOCATIONS = 20
 
 
 def needs_review(rule: Rule) -> bool:
-    """A validated rule that also fires in the repository *after* the fix may be too broad."""
-    return bool(rule.validation and rule.validation.fixed_repo_matches > 0)
+    """A validated rule that also fires in the repository *after* the fix, or in clean popular
+    projects (noise check), may be too broad."""
+    v = rule.validation
+    return bool(v and (v.fixed_repo_matches > 0 or v.corpus_matches > 0))
 
 
 def settle_review(rule: Rule) -> Rule:

@@ -160,6 +160,11 @@ def _print_rule(r: Rule) -> None:
         typer.echo("    breadth: no matches in the whole repo at the fix commit")
     elif v and v.breadth_note:
         typer.echo(f"    breadth: not checked - {v.breadth_note}")
+    if v and v.corpus_matches > 0:
+        typer.secho(f"    noise: {v.corpus_matches} match(es) in clean projects, e.g. {v.corpus_locations[0]}",
+                    fg="yellow")
+    elif v and v.corpus_matches == 0:
+        typer.echo(f"    noise: silent on {v.corpus_projects} clean project(s)")
     if r.status == "review":
         typer.secho(f"    needs review: not used by scans or the rule pack until accepted - "
                     f"`aftershock review-rule {r.id} accept` (or `reject`)", fg="yellow")
@@ -487,9 +492,10 @@ def bench(seeds: Path = typer.Argument(..., exists=True, dir_okay=False, readabl
         typer.echo(f"\nyield: {validated}/{attempted} ({validated / attempted:.0%})   "
                    f"needed repair: {repaired}   need review: {review}   {_token_line(llm)}")
     if noise and produced:
-        from .corpus import load_corpus, noise_check
+        from .corpus import apply_noise, load_corpus, noise_check
 
         rep = noise_check(produced, load_corpus(corpus), settings)
+        apply_noise(store, produced, rep)
         silent = sum(1 for r in produced if rep.count(r.id) == 0)
         typer.echo(f"clean corpus ({len(rep.scanned)} projects): {silent}/{len(produced)} rules silent")
         for r in produced:
@@ -506,11 +512,15 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
                                                      "of popular, well-maintained projects)"),
                     advisory: str = typer.Option(None, help="Only rules for this advisory"),
                     include_review: bool = typer.Option(True, "--include-review/--active-only",
-                                                        help="Also check rules that wait for review")) -> None:
+                                                        help="Also check rules that wait for review"),
+                    report_only: bool = typer.Option(False, "--report-only",
+                                                     help="Only report; don't hold noisy rules for review")) -> None:
     """Run rules over clean, popular projects: matches there usually mean a rule is too broad.
 
-    Exit codes: 0 every rule stayed silent, 1 error, 2 some rule matched clean code."""
-    from .corpus import load_corpus, noise_check
+    Active rules that newly match clean code are held as "needs review" (not used by scans or the
+    rule pack until you accept them), unless --report-only. Exit codes: 0 every rule stayed
+    silent, 1 error, 2 some rule matched clean code."""
+    from .corpus import apply_noise, load_corpus, noise_check
 
     settings, store = get_settings(), _store()
     statuses = ("validated", "review") if include_review else ("validated",)
@@ -526,11 +536,13 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
     if not report.scanned:
         typer.secho("No corpus project could be checked.", fg="red")
         raise typer.Exit(1)
+    held = {r.id for r in apply_noise(store, rules_, report, hold=not report_only)}
     noisy = [r for r in rules_ if report.count(r.id)]
     for r in rules_:
         n = report.count(r.id)
         if n:
-            typer.secho(f"[noisy] rule #{r.id} {r.rule_id}: {n} match(es) in clean code", fg="yellow")
+            typer.secho(f"[noisy] rule #{r.id} {r.rule_id}: {n} match(es) in clean code"
+                        + (" - now held for review" if r.id in held else ""), fg="yellow")
             for loc in report.matches[r.id][:5]:
                 typer.echo(f"    {loc}")
             if n > 5:
@@ -538,7 +550,11 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
     typer.echo(f"{len(rules_) - len(noisy)}/{len(rules_)} rule(s) stayed silent on "
                f"{len(report.scanned)} clean project(s).")
     if noisy:
-        typer.echo("Review noisy rules before relying on them: `aftershock review-rule <id> reject` retires one.")
+        if held:
+            typer.echo(f"{len(held)} rule(s) held for review: scans and the rule pack skip them until you run "
+                       "`aftershock review-rule <id> accept` (or `reject`).")
+        else:
+            typer.echo("Review noisy rules before relying on them: `aftershock review-rule <id> reject` retires one.")
         raise typer.Exit(2)
 
 

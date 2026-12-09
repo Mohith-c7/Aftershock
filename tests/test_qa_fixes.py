@@ -157,7 +157,7 @@ def test_rule_status_rules(tmp_path):
     assert store.set_rule_status(good, "validated")
     with pytest.raises(ValueError, match="passed validation"):
         store.set_rule_status(bad, "validated")
-    with pytest.raises(ValueError, match="breadth check flagged"):
+    with pytest.raises(ValueError, match="breadth or noise check flagged"):
         store.set_rule_status(good, "review")  # nothing flagged it
     assert store.set_rule_status(999, "rejected") is False
 

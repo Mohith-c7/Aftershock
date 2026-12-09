@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Settings
+from .db import Store
 from .models import Rule
 from .scan import checkout_for_breadth, scan_path
 
@@ -40,6 +41,31 @@ class NoiseReport:
 
     def count(self, rule_id: int) -> int:
         return len(self.matches.get(rule_id, []))
+
+
+def apply_noise(store: Store, rules: list[Rule], report: NoiseReport, hold: bool = True) -> list[Rule]:
+    """Record the noise check on each rule and, with `hold`, move active rules that newly fire in
+    clean code to "review" (kept out of scans and the rule pack until a person accepts them).
+
+    "Newly": a rule a person already accepted with the same kind of evidence (corpus matches seen
+    on an earlier run) is not held again. Returns the rules that were held."""
+    held = []
+    if not report.scanned:
+        return held  # nothing was checked: keep what we knew
+    for rule in rules:
+        v = rule.validation
+        if v is None or rule.id is None:
+            continue
+        before = v.corpus_matches
+        v.corpus_matches = report.count(rule.id)
+        v.corpus_locations = report.matches.get(rule.id, [])[:MAX_LOCATIONS]
+        v.corpus_projects = len(report.scanned)
+        store.update_validation(rule)
+        if hold and rule.status == "validated" and v.corpus_matches > 0 and before <= 0:
+            store.set_rule_status(rule.id, "review")
+            rule.status = "review"
+            held.append(rule)
+    return held
 
 
 def load_corpus(path: Path | None) -> list[str]:
