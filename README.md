@@ -27,13 +27,24 @@ Details and design decisions: [docs/PLAN.md](docs/PLAN.md).
 
 ## Install
 ```bash
-pip install -e ".[web]"          # Aftershock
-pip install semgrep              # Semgrep CLI (ideally in its own venv / pipx)
-cp .env.example .env             # then put your ANTHROPIC_API_KEY in .env
-aftershock doctor                # checks Semgrep, git, the data dir and the key (never prints it)
+pipx install "aftershock-sec[all]"   # or: pip install "aftershock-sec[all]"  (the command is `aftershock`)
+aftershock doctor                    # checks Semgrep, git, the data dir and the key (never prints it)
 ```
+`[all]` brings the dashboard and Semgrep; `aftershock-sec` alone is the CLI if you already have
+Semgrep. Put your `ANTHROPIC_API_KEY` in the environment or in `~/.aftershock/.env`.
+
+**Docker** (Semgrep and git included; runs as an unprivileged user; data in the `/data` volume):
+```bash
+docker run --rm -v aftershock:/data -e ANTHROPIC_API_KEY ghcr.io/mohith-c7/aftershock hunt GHSA-xxxx-xxxx-xxxx
+docker run --rm -v aftershock:/data -v "$PWD:/src:ro" ghcr.io/mohith-c7/aftershock scan /src
+docker run --rm -it -v aftershock:/data ghcr.io/mohith-c7/aftershock user add alice
+docker run --rm -p 8000:8000 -v aftershock:/data ghcr.io/mohith-c7/aftershock serve --host 0.0.0.0
+```
+
+**From a checkout** (development): `pip install -e ".[web]"`, Semgrep in its own venv or pipx,
+and `cp .env.example .env`.
 Settings come from environment variables or a `.env` file. Only trusted files are read:
-`$AFTERSHOCK_ENV_FILE`, `.env` in this checkout, then `~/.aftershock/.env`. A `.env` in the
+`$AFTERSHOCK_ENV_FILE`, `.env` in a source checkout of Aftershock, then `~/.aftershock/.env`. A `.env` in the
 directory you happen to scan is never loaded. Real environment variables always win, and `.env` is
 git-ignored. The API key is only needed for automatic rule generation (`hunt`, `watch`, `bench`).
 

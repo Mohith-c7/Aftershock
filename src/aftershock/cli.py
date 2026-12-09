@@ -649,7 +649,7 @@ def serve(host: str = "127.0.0.1", port: int = 8000,
 
         from .web.app import create_app
     except ImportError:
-        typer.secho("The dashboard needs the web extra: pip install 'aftershock[web]'", fg="red")
+        typer.secho("The dashboard needs the web extra: pip install 'aftershock-sec[web]'", fg="red")
         raise typer.Exit(1)
     allowed, require_login = None, None  # localhost names only (blocks DNS rebinding); login once accounts exist
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -837,7 +837,7 @@ def doctor(offline: bool = typer.Option(False, "--offline", help="Skip the check
         import uvicorn  # noqa: F401
         _check(True, "dashboard extra installed")
     except ImportError:
-        _check(None, "dashboard extra installed", "pip install 'aftershock[web]' to use `serve`")
+        _check(None, "dashboard extra installed", "pip install 'aftershock-sec[web]' to use `serve`")
 
     typer.echo("Credentials")
     key = os.environ.get("ANTHROPIC_API_KEY", "")

@@ -14,8 +14,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: ${{ matrix.python }}
       - name: Install Semgrep in its own environment
@@ -26,3 +28,32 @@ jobs:
           echo "AFTERSHOCK_SEMGREP=$bin/semgrep" >> "$GITHUB_ENV"
       - run: python -m pip install -e ".[web,dev]"
       - run: python -m pytest -q -n auto -m "not network"
+
+  # The Docker image builds, runs as a non-root user, and finds a planted bug end to end.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - run: docker build -t aftershock:ci .
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          [ "$(docker run --rm --entrypoint id aftershock:ci -u)" != "0" ]
+          docker run --rm --entrypoint semgrep aftershock:ci --version
+          mkdir -p "$RUNNER_TEMP/code"
+          printf 'def f(x):\n    return eval(x)\n' > "$RUNNER_TEMP/code/app.py"
+          printf 'rules:\n- id: no-eval\n  message: eval\n  severity: ERROR\n  languages: [python]\n  pattern: eval(...)\n' \
+            > "$RUNNER_TEMP/code/rule.yaml"
+          docker run --rm -v data:/data -v "$RUNNER_TEMP/code:/src:ro" --entrypoint python aftershock:ci -c "
+          from aftershock.config import get_settings; from aftershock.db import Store
+          from aftershock.models import Rule, ValidationResult
+          y = open('/src/rule.yaml').read()
+          Store(get_settings().db_path).save_rule(Rule('GHSA-ci', 'no-eval', 'python', y, status='validated',
+              validation=ValidationResult(syntax_ok=True, matches_before=1, matches_after=0, matches_mutant=1)))"
+          set +e
+          docker run --rm -v data:/data -v "$RUNNER_TEMP/code:/src:ro" aftershock:ci scan /src --fail-on-findings
+          code=$?
+          set -e
+          [ "$code" = "2" ] || { echo "expected exit 2 (finding), got $code"; exit 1; }

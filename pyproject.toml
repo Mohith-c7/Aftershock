@@ -3,27 +3,53 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aftershock"
-version = "0.1.0"
+# PyPI name (the `aftershock` name was taken); the package and command are still `aftershock`.
+name = "aftershock-sec"
+dynamic = ["version"]
 description = "Turn one security fix into validated Semgrep rules and hunt for variants of the same bug."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Mohith" }]
+keywords = ["security", "appsec", "semgrep", "sast", "vulnerability", "variant-analysis", "osv"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = [
   "anthropic>=2.0",
   "httpx>=0.27",
   "typer>=0.12",
   "pyyaml>=6",
 ]
-# Semgrep is an external CLI dependency: `pip install semgrep` (or brew/docker). Not pinned here
-# because its wheels are platform-specific and pip may try to build it from source.
+# Semgrep is an external CLI: `pip install "aftershock-sec[semgrep]"`, or brew / docker. It is an
+# extra rather than a dependency because on some platforms pip would try to build it from source.
+
+[project.urls]
+Homepage = "https://github.com/Mohith-c7/Aftershock"
+Issues = "https://github.com/Mohith-c7/Aftershock/issues"
 
 [project.optional-dependencies]
 web = ["fastapi>=0.110", "starlette>=0.49.1", "uvicorn>=0.29", "jinja2>=3.1.6"]
+semgrep = ["semgrep>=1.186,<2"]
+all = ["aftershock-sec[web,semgrep]"]
 dev = ["pytest>=8", "pytest-xdist>=3.5"]
 
 [project.scripts]
 aftershock = "aftershock.cli:app"
+
+[tool.setuptools.dynamic]
+version = { attr = "aftershock.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
