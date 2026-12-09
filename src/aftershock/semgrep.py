@@ -18,6 +18,12 @@ from .models import SemgrepMatch
 MAX_ERROR_CHARS = 600
 MAX_SNIPPET_LINES = 10
 COMMON_ARGS = ["--json", "--quiet", "--metrics=off", "--disable-version-check"]
+# Semgrep gives each rule 5 s per file by default and, when that runs out, silently returns no
+# matches for the file plus a "Timeout" warning. On a busy machine that turned a slow file into a
+# "parse failure" or a skipped rename check. We give each file more time, and if Semgrep still
+# runs out, re-run once without a per-file limit (that run gets the same overall timeout
+# again, so a call that hits it can take up to twice as long).
+FILE_TIMEOUT = 30
 REQUIRED_FIELDS = ("id", "message", "languages")
 
 
@@ -132,21 +138,26 @@ def _env() -> dict[str, str]:
 
 
 def _run(args: list[str], timeout: int) -> subprocess.CompletedProcess:
-    """Run semgrep with the given args."""
-    try:
-        return subprocess.run(
-            [semgrep_binary(), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=_env(),
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise SemgrepError(f"semgrep timed out after {timeout}s") from exc
-    except OSError as exc:
-        raise SemgrepNotInstalled(f"could not start semgrep: {exc}") from exc
+    """Run semgrep with the given args. Each run gets its own log and settings file: by default
+    every Semgrep process writes to the same files in the user's home, which parallel runs
+    (watcher + scans + tests) should never share."""
+    with tempfile.TemporaryDirectory(prefix="aftershock-sg-") as state:
+        env = {**_env(), "SEMGREP_LOG_FILE": os.path.join(state, "semgrep.log"),
+               "SEMGREP_SETTINGS_FILE": os.path.join(state, "settings.yml")}
+        try:
+            return subprocess.run(
+                [semgrep_binary(), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise SemgrepError(f"semgrep timed out after {timeout}s") from exc
+        except OSError as exc:
+            raise SemgrepNotInstalled(f"could not start semgrep: {exc}") from exc
 
 
 def _load_json(stdout: str) -> dict | None:
@@ -240,6 +251,24 @@ class TargetError(NamedTuple):
         return f"{self.path}: {self.message}"
 
 
+def _is_timeout(err: dict) -> bool:
+    return "timeout" in str(err.get("type")).lower()
+
+
+def _timed_out(data: dict | None) -> bool:
+    return any(isinstance(e, dict) and _is_timeout(e) for e in (data or {}).get("errors") or [])
+
+
+def _crashed(proc: subprocess.CompletedProcess) -> bool:
+    """Semgrep died without a usable answer and without blaming the rule (a rule error fails the
+    same way every time, so it is never retried)."""
+    data = _load_json(proc.stdout)
+    if data is None:
+        return True
+    errors = [e for e in data.get("errors") or [] if isinstance(e, dict) and e.get("level", "error") == "error"]
+    return proc.returncode >= 2 and not any(_is_rule_error(e) for e in errors)
+
+
 def _is_rule_error(err: dict) -> bool:
     return any(k in str(err.get("type")).lower() for k in ("rule", "pattern"))
 
@@ -258,7 +287,7 @@ def _target_errors(errors: list[dict], rule_path: Path) -> list[TargetError]:
     """Per-target errors (syntax / partial parsing / lexical ...), any level."""
     out: list[TargetError] = []
     for err in errors:
-        if _is_rule_error(err):
+        if _is_rule_error(err) or _is_timeout(err):  # a slow file is not an unparseable file
             continue
         path = _error_path(err)
         if not path:
@@ -287,8 +316,17 @@ def run_semgrep_detailed(
     path = _write_temp_rule(rule_yaml)
     try:
         excl = [a for p in exclude or [] for a in ("--exclude", p)]
-        args = ["--config", str(path), *COMMON_ARGS, "--no-git-ignore", *excl, "--", *map(str, targets)]
-        proc = _run(args, timeout=timeout)
+
+        def run(file_timeout: int) -> subprocess.CompletedProcess:
+            args = ["--config", str(path), *COMMON_ARGS, "--no-git-ignore", "--timeout", str(file_timeout),
+                    *excl, "--", *map(str, targets)]
+            return _run(args, timeout=timeout)
+
+        proc = run(FILE_TIMEOUT)
+        if _crashed(proc):
+            proc = run(FILE_TIMEOUT)  # a crash with no rule error is not deterministic: try once more
+        if _timed_out(_load_json(proc.stdout)):
+            proc = run(0)  # 0 = no per-file limit; a slow file is not a broken file
     finally:
         path.unlink(missing_ok=True)
     data = _load_json(proc.stdout)

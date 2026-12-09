@@ -53,9 +53,9 @@ def test_noise_check_command_exit_codes(tmp_path, monkeypatch):
     loud = tmp_path / "loud.txt"
     loud.write_text("org/clean@v1\norg/noisy@v2  # has eval\n", encoding="utf-8")
     ok = CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(quiet)])
-    assert ok.exit_code == 0 and "1/1 rule(s) stayed silent" in ok.output
+    assert ok.exit_code == 0 and "1/1 rule(s) stayed silent" in ok.output, ok.output
     bad = CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
-    assert bad.exit_code == 2 and "[noisy] rule #1" in bad.output and "org/noisy@v2:bad.py:2" in bad.output
+    assert bad.exit_code == 2 and "[noisy] rule #1" in bad.output and "org/noisy@v2:bad.py:2" in bad.output, bad.output
 
 
 def test_default_corpus_is_pinned_and_disjoint_from_the_benchmark():
@@ -118,3 +118,63 @@ def test_noise_shows_on_rule_page(tmp_path, monkeypatch):
     page = TestClient(create_app(cli.get_settings().db_path), base_url="http://127.0.0.1").get(f"/rules/{rid}").text
     assert "Quiet on clean projects" in page and "1 place in clean, popular projects" in page
     assert "org/noisy@v2:bad.py:2" in page and "Accept rule" in page
+
+
+# ---- B-06: test / example / vendored code does not count ---------------------------------------
+
+def test_parse_entry_and_ignored_paths():
+    assert corpus.parse_entry("o/r@v1") == ("o/r@v1", [])
+    assert corpus.parse_entry("o/r@v1 exclude=lib/legacy,/old/") == ("o/r@v1", ["lib/legacy", "old"])
+    import pytest
+
+    with pytest.raises(ValueError, match="unknown corpus option"):
+        corpus.parse_entry("o/r@v1 include=x")
+    assert corpus.ignored("external/qunit/qunit.js", [], True)
+    assert corpus.ignored("packages/a/__tests__/x.js", [], True)
+    assert not corpus.ignored("src/ajax.js", [], True)
+    assert not corpus.ignored("tests.py", [], True)  # only folders are skipped, not file names
+    assert not corpus.ignored("external/qunit/qunit.js", [], False)
+    assert corpus.ignored("lib/legacy/x.py", ["lib/legacy"], False)
+    assert not corpus.ignored("lib/legacy2/x.py", ["lib/legacy"], False)
+
+
+def test_matches_in_test_code_are_not_counted(tmp_path, monkeypatch):
+    projects = _projects(tmp_path)
+    # Semgrep itself already skips tests/ and vendor/; `external/` (jQuery's bundled QUnit) it does not
+    (projects["org/clean"] / "external").mkdir()
+    (projects["org/clean"] / "external" / "t.py").write_text("eval(x)\n", encoding="utf-8")
+    (projects["org/clean"] / "lib").mkdir()
+    (projects["org/clean"] / "lib" / "old.py").write_text("eval(y)\n", encoding="utf-8")
+    monkeypatch.setattr(corpus, "checkout_for_breadth", _fake_checkout(projects))
+    rule = Rule("GHSA-a", "x", "python", RULE_YAML, status="validated", validation=PASSED, id=1)
+    settings = Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None)
+    rep = corpus.noise_check([rule], ["org/clean@v1 exclude=lib"], settings)
+    assert rep.count(1) == 0 and rep.ignored == 2
+    loud = corpus.noise_check([rule], ["org/clean@v1"], settings, skip_defaults=False)
+    assert rep.scanned == ["org/clean@v1"] and loud.count(1) == 2 and loud.ignored == 0
+
+
+def test_rule_held_only_for_test_code_matches_is_released(tmp_path, monkeypatch):
+    store, rid, loud = _store_with_rule(tmp_path, monkeypatch)
+    CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
+    assert store.get_rule(rid).status == "review"
+    # the same project's match now lives in an examples folder, which no longer counts
+    noisy = tmp_path / "noisy"
+    (noisy / "bad.py").unlink()
+    (noisy / "examples").mkdir()
+    (noisy / "examples" / "bad.py").write_text("eval(x)\n", encoding="utf-8")
+    res = CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
+    assert res.exit_code == 0 and "[released] rule #" in res.output and "not counted" in res.output
+    assert store.get_rule(rid).status == "validated"
+
+
+def test_breadth_flag_keeps_a_rule_in_review(tmp_path, monkeypatch):
+    store, rid, loud = _store_with_rule(tmp_path, monkeypatch)
+    CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(loud)])
+    rule = store.get_rule(rid)
+    rule.validation.fixed_repo_matches = 2  # the breadth check also flagged it
+    store.update_validation(rule)
+    quiet = tmp_path / "quiet.txt"
+    quiet.write_text("org/clean@v1\n", encoding="utf-8")
+    CliRunner().invoke(cli.app, ["noise-check", "--corpus", str(quiet)])
+    assert store.get_rule(rid).status == "review"

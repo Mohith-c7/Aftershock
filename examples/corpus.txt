@@ -1,5 +1,7 @@
 # Clean corpus for `aftershock noise-check --corpus examples/corpus.txt` (same as the built-in list).
 # Popular, well-maintained projects pinned to release tags; none is in examples/bench-20.txt.
+# Matches in tests/, examples/, docs/, external/, vendor/, dist/ ... are not counted (--all-files counts them).
+# Exclude more paths per project: owner/repo@tag exclude=lib/legacy,scripts
 psf/requests@v2.32.3
 pallets/flask@3.0.3
 encode/httpx@0.27.2

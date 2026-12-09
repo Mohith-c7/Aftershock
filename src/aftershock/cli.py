@@ -536,7 +536,10 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
                     include_review: bool = typer.Option(True, "--include-review/--active-only",
                                                         help="Also check rules that wait for review"),
                     report_only: bool = typer.Option(False, "--report-only",
-                                                     help="Only report; don't hold noisy rules for review")) -> None:
+                                                     help="Only report; don't hold noisy rules for review"),
+                    all_files: bool = typer.Option(False, "--all-files",
+                                                   help="Also count matches in tests, examples, docs, "
+                                                        "vendored and built code")) -> None:
     """Run rules over clean, popular projects: matches there usually mean a rule is too broad.
 
     Active rules that newly match clean code are held as "needs review" (not used by scans or the
@@ -552,13 +555,17 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
         raise typer.Exit(1)
     entries = load_corpus(corpus)
     typer.echo(f"Checking {len(rules_)} rule(s) against {len(entries)} project(s)...")
-    report = noise_check(rules_, entries, settings)
+    report = noise_check(rules_, entries, settings, skip_defaults=not all_files)
     for entry, why in report.errors.items():
         typer.secho(f"  skipped {entry}: {why}", fg="yellow")
     if not report.scanned:
         typer.secho("No corpus project could be checked.", fg="red")
         raise typer.Exit(1)
-    held = {r.id for r in apply_noise(store, rules_, report, hold=not report_only)}
+    released: list = []
+    held = {r.id for r in apply_noise(store, rules_, report, hold=not report_only, released=released)}
+    for r in released:
+        typer.secho(f"[released] rule #{r.id} {r.rule_id}: no longer matches clean library code - back in use",
+                    fg="green")
     noisy = [r for r in rules_ if report.count(r.id)]
     for r in rules_:
         n = report.count(r.id)
@@ -571,6 +578,9 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
                 typer.echo(f"    (+{n - 5} more)")
     typer.echo(f"{len(rules_) - len(noisy)}/{len(rules_)} rule(s) stayed silent on "
                f"{len(report.scanned)} clean project(s).")
+    if report.ignored:
+        typer.echo(f"({report.ignored} match(es) in tests, examples, docs, vendored or built code not counted; "
+                   "--all-files counts them)")
     if noisy:
         if held:
             typer.echo(f"{len(held)} rule(s) held for review: scans and the rule pack skip them until you run "
