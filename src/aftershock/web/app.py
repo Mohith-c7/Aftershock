@@ -171,8 +171,20 @@ def explain_parts(text: str) -> dict:
     return out
 
 
+def advisory_runs(findings: list[Finding]) -> list[tuple[str, list[Finding]]]:
+    """Consecutive findings of one advisory, as (advisory id, findings). The order is kept, so a
+    list sorted by severity groups by advisory, and any other order still reads top to bottom."""
+    runs: list[tuple[str, list[Finding]]] = []
+    for f in findings:
+        if runs and runs[-1][0] == f.advisory_id:
+            runs[-1][1].append(f)
+        else:
+            runs.append((f.advisory_id, [f]))
+    return runs
+
+
 def _shell(store: Store) -> dict:
-    """Counts for the sidebar, shown on every page (SQL counts, never whole tables)."""
+    """Counts for the top bar, shown on every page (SQL counts, never whole tables)."""
     rules = store.rule_state_counts()
     return {"open": store.count_findings(status="new"), "rules": rules.get("validated", 0),
             "review": rules.get("review", 0), "advisories": store.count_advisories()}
@@ -271,6 +283,10 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
                 except FormTooLarge:
                     response = PlainTextResponse("form too large", status_code=413)
         response.headers.update(SECURITY_HEADERS)
+        if request.url.path.startswith("/static/") and response.status_code in (200, 304):
+            # public files (stylesheet, script, fonts): keep a copy but check it is current each
+            # time, so a page load does not download the fonts again
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))  # autoescapes .html
@@ -279,6 +295,7 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
     templates.env.filters["explain"] = explain_parts
     templates.env.filters["iso"] = lambda v: (_parse_time(v).isoformat().replace("+00:00", "Z") if _parse_time(v) else "")
     templates.env.filters["sev"] = severity_label
+    templates.env.filters["runs"] = advisory_runs
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def can(request: Request, needed: str) -> bool:
@@ -344,10 +361,11 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
             validated, _ = store.query_rules(state="validated", limit=6)
             advs = store.get_advisories({f.advisory_id for f in triage})
             watch = _watch_state(store)
+            n_targets = store.count_targets("new")
             shell = _shell(store)
         return render(
             request, "overview.html", nav="overview", shell=shell,
-            n_advisories=shell["advisories"],
+            n_advisories=shell["advisories"], n_targets=n_targets,
             rule_counts={s: rule_counts.get(s, 0) for s in RULE_STATUSES},
             finding_counts={s: finding_counts.get(s, 0) for s in FINDING_STATUSES},
             n_rules=sum(rule_counts.values()), n_findings=sum(finding_counts.values()),
@@ -563,19 +581,22 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
         advisory = (advisory or "")[:200] or None
         with open_store() as store:
             counts_all = store.finding_counts(advisory_id=advisory)
+            # while searching, each tab counts the matches it would list
+            counts_shown = store.finding_counts(advisory_id=advisory, q=q) if q.strip() else counts_all
             _, total = store.query_findings(status=status, q=q, advisory_id=advisory, limit=0)
             page_no, pages = _page_of(total, page_no)
             shown, total = store.query_findings(status=status, q=q, sort=sort, advisory_id=advisory,
                                                 limit=PAGE_SIZE, offset=(page_no - 1) * PAGE_SIZE)
             advs = store.get_advisories({f.advisory_id for f in shown})
             shell = _shell(store)
-        counts = {s: counts_all.get(s, 0) for s in FINDING_STATUSES}
+        counts = {s: counts_shown.get(s, 0) for s in FINDING_STATUSES}
         query = {k: v for k, v in (("status", status), ("q", q.strip()), ("advisory", advisory),
                                    ("sort", sort if sort != "severity" else None)) if v}
         here = "/findings" + (f"?{urlencode({**query, **({'page': page_no} if page_no > 1 else {})})}"
                               if query or page_no > 1 else "")
         return render(request, "findings.html", nav="findings", shell=shell, findings=shown,
-                      total=total, all_total=sum(counts_all.values()), counts=counts, status=status, q=q,
+                      total=total, all_total=sum(counts_all.values()), match_total=sum(counts_shown.values()),
+                      counts=counts, status=status, q=q,
                       sort=sort, advisory=advisory, page_no=page_no, pages=pages, query=query,
                       statuses=FINDING_STATUSES, labels=STATUS_LABELS, advisories=advs, here=here,
                       page_size=PAGE_SIZE)
@@ -590,11 +611,20 @@ def create_app(db_path: Path | None = None, allowed_hosts: list[str] | None = No
             adv = store.get_advisory(f.advisory_id)
             others, _ = store.query_findings(advisory_id=f.advisory_id, exclude_id=f.id, sort="newest", limit=10)
             triaged_by, triaged_at = store.triage_info(f.id)
+            position, in_order, before, after = store.triage_neighbours(f.id)
+            first, _ = store.query_findings(status="new", sort="severity", limit=1)
             shell = _shell(store)
         code = _code_lines(f)
+        # Where this finding sits in the triage queue (the Findings page's default order), so a
+        # decision can be followed by the next one without going back to the list.
+        if f.status == "new":
+            pager = {"position": position, "total": in_order, "prev": before, "next": after}
+        else:  # already triaged: point at the finding that followed it, or the top of the queue
+            pager = {"position": 0, "total": max(0, in_order - 1), "prev": None,
+                     "next": after or (first[0].id if first else None)}
         return render(request, "finding.html", nav="findings", shell=shell, f=f, rule=rule, advisory=adv,
                       others=others, statuses=FINDING_STATUSES, labels=STATUS_LABELS, code=code,
-                      triaged_by=triaged_by, triaged_at=triaged_at,
+                      triaged_by=triaged_by, triaged_at=triaged_at, pager=pager,
                       here=f"/findings/{finding_id}")
 
     def _update_status(finding_id: int, status: str, actor: str = "") -> tuple[bool, str, dict]:

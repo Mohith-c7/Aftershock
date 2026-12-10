@@ -1,70 +1,74 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, rule_status, advisory_link, badge, copy_button, state_icon, ago %}
+{% from "_macros.html" import icon, rule_status, advisory_link, commit_link, result_badge, copy_button, state_icon, ago %}
 {% block title %}Rule {{ rule.rule_id }}{% endblock %}
 {% block content %}
 {% set v = rule.validation %}
-<header class="page-head detail">
-  <nav class="crumbs" aria-label="Breadcrumb"><a href="/rules">Rules</a><span aria-hidden="true">/</span><span>#{{ rule.id }}</span></nav>
-  <div class="head-row">
-    <div class="head-main">
-      <h1 class="mono" style="font-size: 20px; line-height: 28px;">{{ rule.rule_id }}</h1>
-      <div class="meta-row">
-        {{ rule_status(rule) }}
-        <span>{{ rule.language|capitalize }}</span>
-        <span>For {{ advisory_link(rule.advisory_id) }}</span>
-        <span>{{ "Hand-written" if rule.explanation == "hand-written" else "Written by Claude" }}{% if rule.created_at %} · {{ ago(rule.created_at) }}{% endif %}</span>
-      </div>
+<header class="page-head">
+  <div class="page-head-main">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/rules">Rules</a><span aria-hidden="true">/</span><span aria-current="page">#{{ rule.id }}</span></nav>
+    <h1 translate="no">{{ rule.rule_id }}</h1>
+    <div class="meta-row">
+      {{ rule_status(rule) }}
+      <span translate="no">{{ rule.language }}</span>
+      <span>For {{ advisory_link(rule.advisory_id) }}</span>
+      <span>{{ "Hand-written" if rule.explanation == "hand-written" else "Written by Claude" }}{% if rule.created_at %} {{ ago(rule.created_at) }}{% endif %}</span>
     </div>
-    <div class="actions">
-      {% if not can(request, "admin") %}
-      {% elif rule.superseded_by is not none %}
-      {% if v and v.passed and rule.status != "draft" %}
-      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
-        <input type="hidden" name="status" value="validated"><button type="submit" class="btn">Restore this version</button></form>
-      {% endif %}
-      {% elif rule.status == "review" %}
-      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
-        <input type="hidden" name="status" value="validated"><button type="submit" class="btn btn-primary">Accept rule</button></form>
-      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
-        <input type="hidden" name="status" value="rejected"><button type="submit" class="btn">Reject</button></form>
-      {% elif rule.status == "validated" %}
-      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
-        <input type="hidden" name="status" value="rejected"><button type="submit" class="btn">Retire this rule</button></form>
-      {% elif rule.status == "rejected" and v and v.passed %}
-      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
-        <input type="hidden" name="status" value="validated"><button type="submit" class="btn btn-primary">Re-enable this rule</button></form>
-      {% endif %}
-    </div>
+  </div>
+  <div class="actions">
+    {% set restorable = v and v.passed and rule.status != "draft" %}
+    {% if not can(request, "admin") %}
+    {% elif rule.superseded_by is not none %}
+    {% if restorable %}
+    <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+      <input type="hidden" name="status" value="validated"><button type="submit" class="btn">Restore this version</button></form>
+    {% endif %}
+    {% elif rule.status == "review" %}
+    <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+      <input type="hidden" name="status" value="validated"><button type="submit" class="btn btn-primary">Accept rule</button></form>
+    <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+      <input type="hidden" name="status" value="rejected"><button type="submit" class="btn">Reject rule</button></form>
+    {% elif rule.status == "validated" %}
+    <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+      <input type="hidden" name="status" value="rejected"><button type="submit" class="btn">Retire this rule</button></form>
+    {% elif rule.status == "rejected" and v and v.passed %}
+    <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+      <input type="hidden" name="status" value="validated"><button type="submit" class="btn btn-primary">Re-enable this rule</button></form>
+    {% endif %}
   </div>
 </header>
 
 {% if rule.superseded_by is not none %}
 {% set newer = versions|selectattr("1.id", "equalto", rule.superseded_by)|first %}
-<div class="notice" role="note">{{ state_icon("info") }}<div><strong>A newer version replaced this rule.</strong>
+<div class="callout" role="note">{{ state_icon("info") }}<div><strong>A newer version replaced this rule.</strong>
   Scans and the rule pack use <a href="/rules/{{ rule.superseded_by }}">{% if newer %}version {{ newer[0] }} (#{{ rule.superseded_by }}){% else %}#{{ rule.superseded_by }}{% endif %}</a> instead.
-  {% if v and v.passed and rule.status != "draft" %}{% if can(request, "admin") %}Restoring this version makes it the active one again; the version that replaced it becomes superseded.{% else %}An admin can restore this version.{% endif %}{% endif %}</div></div>
+  {% if restorable %}{% if can(request, "admin") %}Restoring this version makes it the active one again; the version that replaced it becomes superseded.{% else %}An admin can restore this version.{% endif %}{% endif %}</div></div>
 {% elif rule.status == "review" and active_version %}
-<div class="notice" role="note">{{ state_icon("info") }}<div>Version {{ active_version[0] }} (<a href="/rules/{{ active_version[1].id }}">#{{ active_version[1].id }}</a>) is active now. Accepting this one replaces it.</div></div>
+<div class="callout" role="note">{{ state_icon("info") }}<div>Version {{ active_version[0] }} (<a href="/rules/{{ active_version[1].id }}">#{{ active_version[1].id }}</a>) is active now. Accepting this one replaces it.</div></div>
 {% endif %}
 {% if rule.status == "review" and rule.superseded_by is none %}
-<div class="notice warn" role="note">{{ state_icon("warn") }}<div><strong>This rule needs your review.</strong> It passed validation, but it also matches
+<div class="callout callout-warn" role="note">{{ state_icon("warn") }}<div><strong>This rule needs your review.</strong> It passed validation, but it also matches
   {% if v.fixed_repo_matches > 0 %}{{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository after the fix{% endif %}
   {%- if v.fixed_repo_matches > 0 and v.corpus_matches > 0 %} and {% endif %}
   {%- if v.corpus_matches > 0 %}{{ v.corpus_matches }} place{{ '' if v.corpus_matches == 1 else 's' }} in clean, popular projects{% endif %}, so it may be too broad.
-  Scans and the rule pack ignore it until you accept it. Look at the matches below: if they are more copies of the bug, accept it; if they are ordinary code, reject it.</div></div>
+  Scans and the rule pack ignore it until you accept it. Look at the matches listed under the checks below: if they are more copies of the bug, accept it; if they are ordinary code, reject it.</div></div>
 {% endif %}
+
 <div class="split">
   <div class="primary">
-    <section aria-labelledby="val-h">
-      <div class="section-head"><h2 id="val-h">Validation</h2>{% if v %}<span>{{ badge("pass" if v.passed else "fail") }}</span>{% endif %}</div>
+    <section class="section" aria-labelledby="val-h">
+      <div class="section-head"><h2 id="val-h">Validation</h2>{% if v %}{{ result_badge("pass" if v.passed else "fail") }}{% endif %}</div>
       {% if v %}
-      {% macro check(state, title, detail, value) -%}
-      <li>{{ state_icon(state) }}<div><div class="t">{{ title }}</div>{% if detail %}<div class="d">{{ detail }}</div>{% endif %}</div><span class="v">{{ value }}</span></li>
+      {# One row per check. Evidence (the places a check matched) sits under the check it belongs to. #}
+      {% macro check(state, title, detail, value, evidence=[], more=0) -%}
+      <li>{{ state_icon(state) }}
+        <div><div class="check-title"><span class="sr-only">{{ {"ok": "Passed", "bad": "Failed", "warn": "Warning", "skip": "Not run"}[state] }}: </span>{{ title }}</div>{% if detail %}<div class="check-detail">{{ detail }}</div>{% endif %}
+          {% if evidence %}<ul class="evidence" translate="no">{% for loc in evidence %}<li>{{ loc }}</li>{% endfor %}{% if more > 0 %}<li class="text-3">and {{ more }} more</li>{% endif %}</ul>{% endif %}</div>
+        <span class="check-value">{{ value }}</span></li>
       {%- endmacro %}
       {% macro n(x) %}{{ x }} match{{ '' if x == 1 else 'es' }}{% endmacro %}
       <ul class="checks">
         {{ check("ok" if v.syntax_ok else "bad", "Uses only allowed Semgrep features", v.error or "No remote rules, joins or extract mode.", "Pass" if v.syntax_ok else "Fail") }}
-        {{ check("ok" if v.matches_before > 0 else "bad", "Finds the bug in the vulnerable code", v.pre_locations|join(", "), n(v.matches_before)) }}
+        {{ check("ok" if v.matches_before > 0 else "bad", "Finds the bug in the vulnerable code", "The files the fix changed, before the fix.", n(v.matches_before), v.pre_locations) }}
         {{ check("ok" if v.matches_after == 0 else "bad", "Silent once the fix is applied", "Same files at the fix commit.", n(v.matches_after)) }}
         {% if v.near_fix >= 0 %}{{ check("ok" if v.near_fix > 0 else "bad", "Points at the code the fix changed", "Within 10 lines of a changed line, or the same function.", n(v.near_fix)) }}{% endif %}
         {% if v.mutant_checked %}
@@ -73,68 +77,63 @@
         {% else %}
         {{ check("warn" if v.passed else "skip", "Still matches with every name changed", "Not checked: renaming changed nothing near the bug, or the renamed code did not parse. The rule passed on the other checks, so treat it as weaker evidence.", "Not run") }}
         {% endif %}
-        {% if v.fixed_repo_matches >= 0 %}{{ check("ok" if v.fixed_repo_matches == 0 else "warn", "Not too broad", "Run over the whole repository at the fix commit.", n(v.fixed_repo_matches)) }}
+        {% if v.fixed_repo_matches > 0 %}{{ check("warn", "Not too broad", "It also matches the repository after the fix: either more unfixed copies of the bug, or a rule that is too broad. Review these before relying on it.", n(v.fixed_repo_matches), v.fixed_repo_locations, v.fixed_repo_matches - v.fixed_repo_locations|length) }}
+        {% elif v.fixed_repo_matches == 0 %}{{ check("ok", "Not too broad", "Run over the whole repository at the fix commit.", n(0)) }}
         {% elif v.breadth_note %}{{ check("skip", "Not too broad", "Not checked: " ~ v.breadth_note ~ ".", "Not run") }}{% endif %}
-        {% if v.corpus_matches >= 0 %}{{ check("ok" if v.corpus_matches == 0 else "warn", "Quiet on clean projects", "Run over " ~ v.corpus_projects ~ " popular, well-maintained projects (noise check).", n(v.corpus_matches)) }}{% endif %}
+        {% if v.corpus_matches > 0 %}{{ check("warn", "Quiet on clean projects", "It fires in " ~ v.corpus_projects ~ " popular, well-maintained projects where the bug is not expected. That usually means it is too broad; now and then it is a real variant worth reporting privately.", n(v.corpus_matches), v.corpus_locations, v.corpus_matches - v.corpus_locations|length) }}
+        {% elif v.corpus_matches == 0 %}{{ check("ok", "Quiet on clean projects", "Run over " ~ v.corpus_projects ~ " popular, well-maintained projects.", n(0)) }}{% endif %}
+        {% if v.target_error %}{{ check("warn", "Every target file was analysed", "Some files could not be analysed: " ~ v.target_error, "Incomplete") }}{% endif %}
       </ul>
-      {% if v.target_error %}<div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<p>Some target files could not be analysed: {{ v.target_error }}</p></div>{% endif %}
-      {% if v.fixed_repo_matches > 0 %}
-      <div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<div>This rule also matches {{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository <em>after</em> the fix: either more unfixed copies of the bug, or a rule that is too broad. Review them before relying on it.
-        <ul>{% for loc in v.fixed_repo_locations %}<li class="mono">{{ loc }}</li>{% endfor %}</ul></div></div>
-      {% endif %}
-      {% if v.corpus_matches > 0 %}
-      <div class="notice warn" style="margin-top: 12px;">{{ state_icon("warn") }}<div>This rule also fires in clean, popular projects, where the bug is not expected. That usually means it is too broad; now and then it is a real variant worth reporting privately.
-        <ul>{% for loc in v.corpus_locations %}<li class="mono">{{ loc }}</li>{% endfor %}</ul>{% if v.corpus_matches > v.corpus_locations|length %}<span class="small">and {{ v.corpus_matches - v.corpus_locations|length }} more</span>{% endif %}</div></div>
-      {% endif %}
-      {% else %}<p class="subtle" style="padding-top: 12px;">Not validated yet.</p>{% endif %}
+      {% else %}<div class="card"><p class="text-2">Not validated yet. Scans and the rule pack only use rules that passed validation.</p></div>{% endif %}
     </section>
 
-    <section class="code-panel" aria-labelledby="yaml-h">
-      <div class="code-head"><h2 id="yaml-h" style="font-size: 14px;">Rule YAML</h2>{{ copy_button(rule.yaml, "Copy") }}</div>
-      <pre class="yaml">{{ rule.yaml }}</pre>
+    <section class="panel" aria-labelledby="yaml-h">
+      <div class="panel-head"><h2 id="yaml-h">Rule YAML</h2>{{ copy_button(rule.yaml, "Copy") }}</div>
+      <pre class="yaml" tabindex="0" role="region" aria-label="Rule YAML source" translate="no">{{ rule.yaml }}</pre>
     </section>
   </div>
 
   <aside class="rail">
-    <section aria-labelledby="det-h">
-      <h2 id="det-h" style="margin-bottom: 12px;">Details</h2>
-      <dl class="props">
-        <dt>Learned from</dt><dd>{% if rule.commit_url %}<a class="mono" href="{{ rule.commit_url }}">{{ rule.commit_url.rsplit("/", 1)[-1][:7] }}</a>{% else %}<span class="subtle">not recorded</span>{% endif %}</dd>
+    <section class="section" aria-labelledby="det-h">
+      <h2 id="det-h">Details</h2>
+      <div class="card"><dl class="props">
+        <dt>Learned from</dt><dd>{% if rule.commit_url %}{{ commit_link(rule.commit_url) }}{% else %}<span class="text-2">Not recorded</span>{% endif %}</dd>
         {% set others = advisory.fix_commits|rejectattr("url", "equalto", rule.commit_url)|list if advisory else [] %}
-        {% if others %}<dt>{{ "Other fixes" if rule.commit_url else "Advisory fixes" }}</dt><dd>{% for c in others %}<a class="mono" href="{{ c.url }}">{{ c.sha[:7] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
-        <dt>Claude rounds</dt><dd>{{ rule.rounds }}</dd>
-        <dt>Findings</dt><dd>{% if n_findings %}<a href="/advisories/{{ rule.advisory_id|urlencode }}">{{ n_findings }}</a>{% else %}None{% endif %}</dd>
+        {% if others %}<dt>{{ "Other fixes" if rule.commit_url else "Advisory fixes" }}</dt><dd>{% for c in others %}{{ commit_link(c.url) }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+        <dt>Claude rounds</dt><dd class="num">{{ rule.rounds }}</dd>
+        <dt>Findings</dt><dd class="num">{% if n_findings %}{{ n_findings }}, listed with {{ advisory_link(rule.advisory_id) }}{% else %}None{% endif %}</dd>
         <dt>Used by</dt><dd>{{ "Scans and the rule pack" if rule.active else "Nothing (replaced by a newer version)" if rule.superseded_by is not none else "Nothing until you accept it" if rule.status == "review" else "Nothing (not active)" }}</dd>
-        {% if rule.reviewed_by %}<dt>Last reviewed</dt><dd>{{ rule.reviewed_by }}{% if rule.reviewed_at %} · {{ ago(rule.reviewed_at) }}{% endif %}</dd>{% endif %}
-      </dl>
+        {% if rule.reviewed_by %}<dt>Last reviewed</dt><dd>by <span translate="no">{{ rule.reviewed_by }}</span>{% if rule.reviewed_at %} {{ ago(rule.reviewed_at) }}{% endif %}</dd>{% endif %}
+      </dl></div>
     </section>
     {% if versions|length > 1 %}
-    <section aria-labelledby="ver-h">
-      <h2 id="ver-h" style="margin-bottom: 8px;">Versions</h2>
-      <ol class="versions">
+    <section class="section" aria-labelledby="ver-h">
+      <h2 id="ver-h">Versions</h2>
+      <div class="list">
         {% for n, r in versions|reverse %}
-        <li{% if r.id == rule.id %} aria-current="true"{% endif %}>
-          <span class="ver-n">v{{ n }}</span>
-          {% if r.id == rule.id %}<span class="ver-id">#{{ r.id }} · this page</span>{% else %}<a class="ver-id" href="/rules/{{ r.id }}">#{{ r.id }}</a>{% endif %}
-          {{ rule_status(r) }}
-          <span class="ver-when subtle">{{ ago(r.created_at) }}</span>
-        </li>
+        {% if r.id == rule.id %}
+        <div class="list-row" aria-current="true"><span class="list-main"><span class="list-title">v{{ n }}, this page</span><span class="list-sub">#{{ r.id }}{% if r.created_at %}, created {{ ago(r.created_at) }}{% endif %}</span></span>{{ rule_status(r) }}</div>
+        {% else %}
+        <a class="list-row" href="/rules/{{ r.id }}"><span class="list-main"><span class="list-title">v{{ n }}</span><span class="list-sub">#{{ r.id }}{% if r.created_at %}, created {{ ago(r.created_at) }}{% endif %}</span></span>{{ rule_status(r) }}</a>
+        {% endif %}
         {% endfor %}
-      </ol>
+      </div>
     </section>
     {% endif %}
     {% set ex = rule.explanation|explain %}
     {% if ex %}
-    <section aria-labelledby="what-h">
-      <h2 id="what-h" style="margin-bottom: 8px;">What it looks for</h2>
-      {% if ex.summary %}<p class="subtle" style="line-height: 22px; margin-bottom: 12px;">{{ ex.summary }}</p>{% endif %}
+    <section class="section" aria-labelledby="what-h">
+      <h2 id="what-h">What it looks for</h2>
+      <div class="card">
+      {% if ex.summary %}<p>{{ ex.summary }}</p>{% endif %}
       {% if ex.source or ex.sink or ex.fix %}
-      <dl class="props">
+      <dl class="props props-stack">
         {% if ex.source %}<dt>Untrusted input</dt><dd>{{ ex.source }}</dd>{% endif %}
         {% if ex.sink %}<dt>Reaches</dt><dd>{{ ex.sink }}</dd>{% endif %}
         {% if ex.fix %}<dt>Fix</dt><dd>{{ ex.fix }}</dd>{% endif %}
       </dl>
       {% endif %}
+      </div>
     </section>
     {% endif %}
   </aside>

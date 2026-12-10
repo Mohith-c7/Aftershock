@@ -10,3 +10,8 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# local agent tooling (machine-specific)
+.claude/launch.json
+.claude/settings.local.json
+.claude/worktrees/

@@ -387,13 +387,37 @@ class Store:
     # (OWASP API4, unrestricted resource consumption). Search is a plain substring match
     # (instr, never LIKE, so "%" and "_" are literal) on Python-lowercased text.
 
-    def finding_counts(self, advisory_id: str | None = None) -> dict[str, int]:
-        """{status: count} of findings, all of them or one advisory's."""
-        sql, args = "SELECT status, count(*) AS n FROM findings", []
+    def finding_counts(self, advisory_id: str | None = None, q: str = "") -> dict[str, int]:
+        """{status: count} of findings: all of them, one advisory's, or the ones a search matches
+        (`q` as in query_findings)."""
+        where, args = ["1=1"], []
         if advisory_id:
-            sql += " WHERE advisory_id = ?"
+            where.append("f.advisory_id = ?")
             args.append(advisory_id)
-        return {r["status"]: r["n"] for r in self.conn.execute(sql + " GROUP BY status", args)}
+        if q.strip():
+            where.append(_FINDING_SEARCH)
+            args.append(q.strip().lower())
+        sql = ("SELECT f.status, count(*) AS n FROM findings f LEFT JOIN advisories a ON a.id = f.advisory_id"
+               f" WHERE {' AND '.join(where)} GROUP BY f.status")
+        return {r["status"]: r["n"] for r in self.conn.execute(sql, args)}
+
+    def count_targets(self, status: str) -> int:
+        """How many scanned projects have a finding with this status."""
+        return self.conn.execute("SELECT count(DISTINCT target) FROM findings WHERE status = ?",
+                                 (status,)).fetchone()[0]
+
+    def triage_neighbours(self, finding_id: int) -> tuple[int, int, int | None, int | None]:
+        """Where a finding sits among the findings to triage, in the Findings page's default order
+        (worst severity first, then newest): (position from 1, how many are in that order, the id
+        before it, the id after it). A finding that is already triaged is placed where it would
+        sit, so "after it" is the next one to triage. (0, 0, None, None) if it does not exist."""
+        over = f"OVER (ORDER BY {_SEVERITY_RANK} ASC, f.id DESC)"
+        row = self.conn.execute(
+            f"SELECT pos, total, before, after FROM (SELECT f.id AS id, row_number() {over} AS pos,"
+            f" count(*) OVER () AS total, lag(f.id) {over} AS before, lead(f.id) {over} AS after"
+            " FROM findings f LEFT JOIN advisories a ON a.id = f.advisory_id"
+            " WHERE f.status = 'new' OR f.id = ?) WHERE id = ?", (finding_id, finding_id)).fetchone()
+        return (row["pos"], row["total"], row["before"], row["after"]) if row else (0, 0, None, None)
 
     def count_findings(self, status: str | None = None, rule_db_id: int | None = None) -> int:
         sql, args = "SELECT count(*) FROM findings WHERE 1=1", []
@@ -422,9 +446,7 @@ class Store:
             where.append("f.id != ?")
             args.append(exclude_id)
         if q.strip():
-            where.append("instr(pylower(f.advisory_id || ' ' || f.target || ' ' || f.path || ' ' || f.snippet"
-                         " || ' ' || coalesce(a.package, '') || ' ' || coalesce(json_extract(a.data, '$.summary'), '')),"
-                         " ?) > 0")
+            where.append(_FINDING_SEARCH)
             args.append(q.strip().lower())
         order = {"newest": "f.id DESC", "oldest": "f.id ASC"}.get(sort, f"{_SEVERITY_RANK} ASC, f.id DESC")
         base = f"FROM findings f LEFT JOIN advisories a ON a.id = f.advisory_id WHERE {' AND '.join(where)}"
@@ -627,6 +649,9 @@ _SEVERITY_RANK = ("(CASE upper(trim(coalesce(json_extract(a.data, '$.severity'),
                   " WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MODERATE' THEN 2 WHEN 'MEDIUM' THEN 2"
                   " WHEN 'LOW' THEN 3 ELSE 4 END)")
 _RULE_STATE = "(CASE WHEN superseded_by IS NOT NULL THEN 'superseded' ELSE status END)"
+_FINDING_SEARCH = ("instr(pylower(f.advisory_id || ' ' || f.target || ' ' || f.path || ' ' || f.snippet"
+                   " || ' ' || coalesce(a.package, '') || ' ' || coalesce(json_extract(a.data, '$.summary'), '')),"
+                   " ?) > 0")
 
 
 def _advisory_from_json(data: str) -> Advisory:

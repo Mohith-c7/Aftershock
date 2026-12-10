@@ -1,52 +1,57 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, findings_table, empty, pager, advisory_link %}
+{% from "_macros.html" import icon, findings_table, triage_hint, pager, advisory_link, empty %}
 {% block title %}Findings{% endblock %}
 {% block content %}
 <header class="page-head">
-  <h1>Findings{% if advisory %} <span class="subtle" style="font-weight: 400;">for {{ advisory_link(advisory) }}</span>{% endif %}</h1>
-  <a class="btn" href="/export/findings.sarif" download>{{ icon("download") }}SARIF report</a>
+  <div class="page-head-main">
+    <h1>Findings{% if advisory %} <span class="h-quiet">for {{ advisory_link(advisory) }}</span>{% endif %}</h1>
+    <p class="page-sub">Places where an active rule matched your code. Confirm the real ones, dismiss the rest.</p>
+  </div>
+  {% if advisory %}<div class="actions"><a class="btn" href="/findings">Show all findings</a></div>{% endif %}
 </header>
 
 {% set tab_labels = {"new": "To triage", "confirmed": "Confirmed", "dismissed": "Dismissed"} %}
-<section data-filter="{{ status or '' }}">
+<section class="section">
   <div class="toolbar">
     <nav class="tabs" aria-label="Status">
+      {#- tabs keep the advisory, the search and the sort; while searching, counts are of the matches #}
+      {%- set keep = {"advisory": advisory or "", "q": q.strip(), "sort": sort if sort != "severity" else ""} %}
+      {%- set extra = keep|dictsort|selectattr(1)|list %}
       {% for s in statuses %}
-      <a class="tab" href="/findings?{{ dict(query, status=s)|urlencode }}"{% if status == s %} aria-current="page"{% endif %}>
-        {{ tab_labels[s] }} <span class="badge {{ 'badge-brand' if s == 'new' and counts[s] }} n {{ 'hot' if s == 'new' and counts[s] }}" data-count="{{ s }}">{{ counts[s] }}</span></a>
+      <a class="tab" href="/findings?{{ ([("status", s)] + extra)|urlencode }}"{% if status == s %} aria-current="page"{% endif %}>
+        {{ tab_labels[s] }} <span class="count {{ 'count-accent' if s == 'new' and counts[s] }}"{% if not q %} data-count="{{ s }}"{% endif %}>{{ counts[s] }}</span></a>
       {% endfor %}
-      {% set no_status = dict(query) %}{% set _ = no_status.pop("status", none) %}
-      <a class="tab" href="/findings{% if no_status %}?{{ no_status|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge" data-count="all">{{ all_total }}</span></a>
+      <a class="tab" href="/findings{% if extra %}?{{ extra|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="count"{% if not q %} data-count="all"{% endif %}>{{ match_total }}</span></a>
     </nav>
-    <form method="get" action="/findings" role="search" data-filter-form>
+    <form class="toolbar-form" method="get" action="/findings" role="search">
       {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
       {% if advisory %}<input type="hidden" name="advisory" value="{{ advisory }}">{% endif %}
       <label class="search"><span class="sr-only">Search findings</span>{{ icon("search") }}
-        <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Search" autocomplete="off" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
+        <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Path, project, advisory…" autocomplete="off" spellcheck="false" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
       <label class="field">Sort
-        <select class="input" name="sort" data-autosubmit>
+        <span class="select"><select class="input" name="sort" data-autosubmit>
           {% for value, label in [("severity", "Severity"), ("newest", "Newest"), ("oldest", "Oldest")] %}
           <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select></label>
+        </select>{{ icon("chevron-down", 14) }}</span></label>
       <noscript><button class="btn" type="submit">Apply</button></noscript>
     </form>
   </div>
 
   {% if findings %}
-  {% set can_triage = can(request, "triager") %}
-  {{ findings_table(findings, advisories, here, triage=can_triage) }}
-  <div class="table-foot" style="margin-top: 12px;">
-    <span class="hint"><span class="kbd">j</span> <span class="kbd">k</span> move · <span class="kbd">Enter</span> open{% if can_triage %} · <span class="kbd">c</span> confirm · <span class="kbd">d</span> dismiss · <span class="kbd">u</span> undo{% endif %} · <span class="kbd">?</span> all shortcuts</span>
+  {{ findings_table(findings, advisories, here, status or "", triage=can_triage) }}
+  <div class="table-foot">
+    {{ triage_hint(can_triage) }}
     {{ pager("/findings", query, page_no, pages, findings|length, total, page_size) }}
   </div>
-  {% elif q %}
-  {{ empty("No findings match “" ~ q ~ "”", "Check the spelling, or search every status.", "", "/findings?q=" ~ q|urlencode if status else "/findings", "Search all statuses" if status else "Clear search") }}
-  {% elif status == "new" and all_total %}
-  {{ empty("You're all caught up", "No findings need triage. New ones appear here after a scan.", "", "/findings", "View all findings") }}
-  {% elif status %}
-  {{ empty("Nothing " ~ tab_labels[status]|lower ~ " yet", "Findings move here when you triage them.") }}
-  {% else %}
+  {% elif not all_total %}
   {{ empty("No findings yet", "Scan a project with your active rules to find variants of known bugs.", "aftershock scan ./my-service") }}
+  {% elif q %}
+  {%- set scope = {"advisory": advisory} if advisory else {} %}
+  {{ empty("No findings match “" ~ q ~ "”", "Check the spelling, or search every status." if status else "Check the spelling, or clear the search.", "", "/findings?" ~ dict(scope, q=q)|urlencode if status else "/findings" ~ ("?" ~ scope|urlencode if scope else ""), "Search all statuses" if status else "Clear search") }}
+  {% elif status == "new" and all_total %}
+  {{ empty("You're all caught up", "No findings need triage. New ones appear here after a scan.", "", "/findings" ~ ("?advisory=" ~ advisory|urlencode if advisory else ""), "View all findings") }}
+  {% elif status %}
+  {{ empty("Nothing " ~ tab_labels[status]|lower ~ " yet", "Findings move here when you " ~ ("confirm" if status == "confirmed" else "dismiss") ~ " them.", "", "/findings?" ~ dict({"advisory": advisory} if advisory else {}, status="new")|urlencode, "View findings to triage") }}
   {% endif %}
 </section>
 {% endblock %}

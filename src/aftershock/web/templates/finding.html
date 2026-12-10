@@ -1,81 +1,97 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, sev, finding_status, advisory_link, triage_form, copy_button, state_icon, ago %}
+{% from "_macros.html" import icon, sev, finding_status, advisory_link, commit_link, triage_form, copy_button, state_icon, ago %}
 {% block title %}Finding #{{ f.id }}{% endblock %}
 {% block content %}
 {% set a = advisory %}
-<header class="page-head detail" data-finding="{{ f.id }}" data-status="{{ f.status }}" data-detail>
-  <nav class="crumbs" aria-label="Breadcrumb"><a href="/findings">Findings</a><span aria-hidden="true">/</span><span>#{{ f.id }}</span></nav>
-  <div class="head-row">
-    <div class="head-main">
-      <h1 class="title-lg">{{ a.summary if a and a.summary else f.advisory_id }}</h1>
-      <div class="meta-row">
-        {{ finding_status(f.status) }}
-        {{ sev(a.severity if a else '') }}
-        {% if a and a.cwe_ids %}<span>{{ a.cwe_ids|join(", ") }}</span>{% endif %}
-        {% if f.created_at %}<span>Found {{ ago(f.created_at) }}</span>{% endif %}
-      </div>
+<header class="page-head" data-finding="{{ f.id }}" data-status="{{ f.status }}" data-detail>
+  <div class="page-head-main">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/findings?status={{ f.status }}">Findings</a><span aria-hidden="true">/</span><span aria-current="page">#{{ f.id }}</span></nav>
+    <h1>{{ a.summary if a and a.summary else f.advisory_id }}</h1>
+    <div class="meta-row">
+      {{ finding_status(f.status) }}
+      {{ sev(a.severity if a else '') }}
+      {% if a and a.cwe_ids %}<span translate="no">{{ a.cwe_ids|join(", ") }}</span>{% endif %}
+      {% if f.created_at %}<span>Found {{ ago(f.created_at) }}</span>{% endif %}
     </div>
-    <div class="actions">
-      {% if can(request, "triager") %}
-      {% if f.status != "confirmed" %}{{ triage_form(f, "confirmed", "Confirm", here, "btn-primary", "") }}{% endif %}
-      {% if f.status != "dismissed" %}{{ triage_form(f, "dismissed", "Dismiss", here, "", "") }}{% endif %}
-      {% if f.status != "new" %}{{ triage_form(f, "new", "Reopen", here, "btn-subtle", "") }}{% endif %}
-      {% endif %}
-      <button type="button" class="btn btn-icon" data-copy-url aria-label="Copy link to this finding" title="Copy link">{{ icon("link") }}</button>
-    </div>
+  </div>
+  <div class="actions">
+    {# One primary action: decide while it is new, move on once it is decided. #}
+    {% if f.status != "new" and pager.next %}
+    <a class="btn btn-primary" href="/findings/{{ pager.next }}" rel="next" data-pager="next">Next to triage <span class="kbd" aria-hidden="true">j</span></a>
+    {% elif f.status != "new" %}
+    <a class="btn btn-primary" href="/findings">All findings</a>
+    {% endif %}
+    {% if can_triage %}
+    {% if f.status != "confirmed" %}{{ triage_form(f, "confirmed", "Confirm", here, "btn-primary" if f.status == "new" else "", "c") }}{% endif %}
+    {% if f.status != "dismissed" %}{{ triage_form(f, "dismissed", "Dismiss", here, "", "d") }}{% endif %}
+    {% if f.status != "new" %}{{ triage_form(f, "new", "Reopen", here, "btn-ghost", "") }}{% endif %}
+    {% endif %}
+    <button type="button" class="btn btn-ghost btn-icon" data-copy-url data-needs-js aria-label="Copy link to this finding" title="Copy link">{{ icon("link") }}</button>
+    {% if f.status == "new" and pager.total > 1 %}
+    <nav class="pager" aria-label="Triage queue">
+      <span class="num hide-narrow">{{ pager.position }} of {{ pager.total }} to triage</span>
+      {% if pager.prev %}<a class="btn btn-icon" href="/findings/{{ pager.prev }}" rel="prev" data-pager="prev" aria-label="Previous finding to triage" title="Previous (k)">{{ icon("chevron-left") }}</a>
+      {%- else %}<span class="btn btn-icon" aria-disabled="true">{{ icon("chevron-left") }}</span>{% endif %}
+      {% if pager.next %}<a class="btn btn-icon" href="/findings/{{ pager.next }}" rel="next" data-pager="next" aria-label="Next finding to triage" title="Next (j)">{{ icon("chevron-right") }}</a>
+      {%- else %}<span class="btn btn-icon" aria-disabled="true">{{ icon("chevron-right") }}</span>{% endif %}
+    </nav>
+    {% endif %}
   </div>
 </header>
 
 <div class="split">
   <div class="primary">
-    <section class="code-panel" aria-label="Matched code">
-      <div class="code-head">
-        <span class="mono">{{ f.path }}:{{ f.start_line }}{% if f.end_line > f.start_line %}-{{ f.end_line }}{% endif %}</span>
+    {%- set where = f.path ~ ":" ~ f.start_line ~ (("-" ~ f.end_line) if f.end_line > f.start_line else "") %}
+    <div class="panel">
+      <div class="panel-head">
+        <span class="clip-start" title="{{ where }}" translate="no"><bdi dir="ltr">{{ where }}</bdi></span>
         {{ copy_button(f.path ~ ":" ~ f.start_line, "Copy path") }}
       </div>
-      <pre class="code">{% for ln in code %}<span class="ln {{ 'hit' if ln.hit }}"><span class="no">{{ ln.no }}</span><span class="tx">{{ ln.text }}</span></span>{% endfor %}</pre>
-    </section>
+      <pre class="code" tabindex="0" role="region" aria-label="Matched code" translate="no">{% for ln in code %}<span class="ln {{ 'hit' if ln.hit }}"><span class="no">{{ ln.no }}</span><span class="tx">{{ ln.text }}</span></span>{% endfor %}</pre>
+    </div>
 
-    <section aria-labelledby="why-h">
-      <h2 id="why-h" style="margin-bottom: 12px;">Why this was flagged</h2>
+    <section class="section" aria-labelledby="why-h">
+      <h2 id="why-h">Why this was flagged</h2>
       {% if rule %}
       {% set ex = rule.explanation|explain %}
-      {% if ex.summary %}<p style="max-width: 72ch; margin-bottom: 16px;">{{ ex.summary }}</p>{% endif %}
-      <dl class="props">
+      <div class="card">
+      {% if ex.summary %}<p class="prose">{{ ex.summary }}</p>{% endif %}
+      <dl class="props props-wide">
         {% if ex.source %}<dt>Untrusted input</dt><dd>{{ ex.source }}</dd>{% endif %}
         {% if ex.sink %}<dt>Reaches</dt><dd>{{ ex.sink }}</dd>{% endif %}
         {% if ex.fix %}<dt>Fixed upstream by</dt><dd>{{ ex.fix }}</dd>{% endif %}
-        <dt>Rule</dt><dd><a class="mono" href="/rules/{{ rule.id }}">{{ rule.rule_id }}</a></dd>
-        <dt>Learned from</dt><dd>{% if rule.commit_url %}the fix <a class="mono" href="{{ rule.commit_url }}">{{ rule.commit_url.rsplit("/", 1)[-1][:7] }}</a>{% else %}{{ advisory_link(f.advisory_id) }}{% endif %}</dd>
+        <dt>Rule</dt><dd><a href="/rules/{{ rule.id }}" translate="no">{{ rule.rule_id }}</a></dd>
+        <dt>Learned from</dt><dd>{% if rule.commit_url %}the fix {{ commit_link(rule.commit_url) }}{% else %}{{ advisory_link(f.advisory_id) }}{% endif %}</dd>
         {% if rule.validation and rule.validation.passed %}<dt>Checked</dt><dd>Matched the vulnerable code, silent on the fixed code{% if rule.validation.mutant_checked %}, survives renamed identifiers{% endif %}.</dd>{% endif %}
       </dl>
-      {% else %}<p class="subtle">The rule behind this finding was removed.</p>{% endif %}
+      </div>
+      {% else %}<div class="card"><p class="text-2">The rule behind this finding was removed.</p></div>{% endif %}
     </section>
 
-    <div class="notice">{{ state_icon("info") }}<p>Found this in someone else's project? Check it is reachable, then report it privately (the project's security policy or GitHub private reporting), never in a public issue.</p></div>
+    <div class="callout" role="note">{{ state_icon("info") }}<p>Found this in someone else's project? Check it is reachable, then report it privately (the project's security policy or GitHub private reporting), never in a public issue.</p></div>
   </div>
 
   <aside class="rail">
-    <section aria-labelledby="det-h">
-      <h2 id="det-h" style="margin-bottom: 12px;">Details</h2>
-      <dl class="props">
-        <dt>Target</dt><dd class="mono">{{ f.target }}</dd>
-        <dt>Advisory</dt><dd>{{ advisory_link(f.advisory_id) }}{% if a and a.aliases %}<div class="small subtlest">{{ a.aliases|join(", ") }}</div>{% endif %}</dd>
-        {% if a %}<dt>Package</dt><dd>{{ a.package or "unknown" }}{% if a.ecosystem %} · {{ a.ecosystem }}{% endif %}</dd>
-        {% if a.fix_commits %}<dt>Fixed in</dt><dd>{% for c in a.fix_commits %}<a class="mono" href="{{ c.url }}">{{ c.sha[:7] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}{% endif %}
-        {% if f.created_at %}<dt>First seen</dt><dd>{{ ago(f.created_at) }}</dd>{% endif %}
+    <section class="section" aria-labelledby="det-h">
+      <h2 id="det-h">Details</h2>
+      <div class="card"><dl class="props">
+        <dt>Project</dt><dd translate="no">{{ f.target }}</dd>
+        <dt>Advisory</dt><dd>{{ advisory_link(f.advisory_id) }}{% if a and a.aliases %}<div class="small text-3" translate="no">{{ a.aliases|join(", ") }}</div>{% endif %}</dd>
+        {% if a %}<dt>Package</dt><dd><span translate="no">{{ a.package or "unknown" }}</span>{% if a.ecosystem %} ({{ a.ecosystem }}){% endif %}</dd>
+        {% if a.fix_commits %}<dt>Fixed in</dt><dd>{% for c in a.fix_commits %}{{ commit_link(c.url) }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}{% endif %}
+        {% if f.status != "new" and (triaged_by or triaged_at) %}<dt>{{ "Confirmed" if f.status == "confirmed" else "Dismissed" }}</dt><dd>{% if triaged_by %}by <span translate="no">{{ triaged_by }}</span> {% endif %}{{ ago(triaged_at) }}</dd>{% endif %}
         <dt>Source</dt><dd><a href="{{ osv_link(f.advisory_id) }}">osv.dev {{ icon("external", 12) }}</a></dd>
-      </dl>
+      </dl></div>
     </section>
-    <section aria-labelledby="same-h">
-      <h2 id="same-h" style="margin-bottom: 4px;">Same advisory elsewhere</h2>
+    <section class="section" aria-labelledby="same-h">
+      <h2 id="same-h">Same advisory elsewhere</h2>
       {% if others %}
-      <div class="rows">
+      <div class="list">
         {% for o in others %}
-        <a class="row-link" href="/findings/{{ o.id }}"><span class="grow"><span class="mono" style="display:block">{{ o.path }}:{{ o.start_line }}</span><span class="small subtlest">{{ o.target }}</span></span>{{ finding_status(o.status) }}</a>
+        <a class="list-row" href="/findings/{{ o.id }}"><span class="list-main"><span class="list-title clip-start" title="{{ o.path }}:{{ o.start_line }}" translate="no"><bdi dir="ltr">{{ o.path }}:{{ o.start_line }}</bdi></span><span class="list-sub clip" title="{{ o.target }}" translate="no">{{ o.target }}</span></span>{{ finding_status(o.status) }}</a>
         {% endfor %}
       </div>
-      {% else %}<p class="subtle" style="padding-top: 8px;">No other findings for this advisory.</p>{% endif %}
+      {% else %}<div class="card"><p class="text-2">No other findings for this advisory.</p></div>{% endif %}
     </section>
   </aside>
 </div>

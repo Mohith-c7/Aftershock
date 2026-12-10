@@ -2,33 +2,31 @@
 {% from "_macros.html" import icon, sev, rule_status, findings_table, empty %}
 {% block title %}{{ advisory.id }}{% endblock %}
 {% block content %}
-<header class="page-head detail">
-  <nav class="crumbs" aria-label="Breadcrumb"><a href="/advisories">Advisories</a><span aria-hidden="true">/</span><span>{{ advisory.id }}</span></nav>
-  <div class="head-row">
-    <div class="head-main">
-      <h1 class="title-lg">{{ advisory.summary or advisory.id }}</h1>
-      <div class="meta-row">
-        {{ sev(advisory.severity) }}
-        <span>{{ advisory.id }}{% if advisory.aliases %} · {{ advisory.aliases|join(", ") }}{% endif %}</span>
-        {% if advisory.cwe_ids %}<span>{{ advisory.cwe_ids|join(", ") }}</span>{% endif %}
-      </div>
+<header class="page-head">
+  <div class="page-head-main">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="/advisories">Advisories</a><span aria-hidden="true">/</span><span aria-current="page" translate="no">{{ advisory.id }}</span></nav>
+    <h1>{{ advisory.summary or advisory.id }}</h1>
+    <div class="meta-row">
+      {{ sev(advisory.severity) }}
+      <span translate="no">{{ advisory.id }}{% if advisory.aliases %}, {{ advisory.aliases|join(", ") }}{% endif %}</span>
+      {% if advisory.cwe_ids %}<span translate="no">{{ advisory.cwe_ids|join(", ") }}</span>{% endif %}
     </div>
-    <a class="btn" href="{{ osv_link(advisory.id) }}">Open on osv.dev {{ icon("external", 14) }}</a>
   </div>
+  <div class="actions"><a class="btn" href="{{ osv_link(advisory.id) }}">Open on osv.dev {{ icon("external", 14) }}</a></div>
 </header>
 
-<dl class="props">
-  <dt>Package</dt><dd>{{ advisory.package or "unknown" }}{% if advisory.ecosystem %} · {{ advisory.ecosystem }}{% endif %}</dd>
-  <dt>Fix commits</dt><dd>{% for c in advisory.fix_commits %}<div><a class="mono" href="{{ c.url }}">{{ c.url }}</a> <span class="subtlest small">from {{ c.source }}</span></div>{% else %}<span class="subtle">None found</span>{% endfor %}</dd>
-</dl>
+<div class="card"><dl class="props props-wide">
+  <dt>Package</dt><dd><span translate="no">{{ advisory.package or "unknown" }}</span>{% if advisory.ecosystem %} ({{ advisory.ecosystem }}){% endif %}</dd>
+  <dt>Fix commits</dt><dd>{% for c in advisory.fix_commits %}<div><a href="{{ c.url }}" translate="no">{{ c.url }}</a> <span class="text-3 small">from {{ c.source }}</span></div>{% else %}<span class="text-2">None found</span>{% endfor %}</dd>
+</dl></div>
 
-<section aria-labelledby="rules-h">
+<section class="section" aria-labelledby="rules-h">
   <div class="section-head"><h2 id="rules-h">Rules ({{ rules|length }})</h2></div>
   {% if rules %}
-  <div class="rows">
+  <div class="list">
     {% for r in rules %}
-    <a class="row-link" href="/rules/{{ r.id }}"><span class="grow"><span class="mono" style="display:block; overflow-wrap:anywhere;">{{ r.rule_id }}</span>
-      <span class="small subtlest">{{ r.language }}{% if r.commit_url %} · learned from {{ r.commit_url.rsplit("/", 1)[-1][:7] }}{% endif %}</span></span>{{ rule_status(r) }}</a>
+    <a class="list-row" href="/rules/{{ r.id }}"><span class="list-main"><span class="list-title break" translate="no">{{ r.rule_id }}</span>
+      <span class="list-sub">{{ r.language }}{% if r.commit_url %}, learned from <span translate="no">{{ r.commit_url.rsplit("/", 1)[-1][:7] }}</span>{% endif %}</span></span>{{ rule_status(r) }}</a>
     {% endfor %}
   </div>
   {% else %}
@@ -36,10 +34,10 @@
   {% endif %}
 </section>
 
-<section aria-labelledby="findings-h">
+<section class="section" aria-labelledby="findings-h">
   <div class="section-head"><h2 id="findings-h">Findings ({{ n_findings }})</h2>{% if n_findings > findings|length %}<a href="/findings?advisory={{ advisory.id|urlencode }}">View all {{ n_findings }}</a>{% endif %}</div>
   {% if findings %}
-  {{ findings_table(findings, advisories, here, triage=can(request, "triager")) }}
+  {{ findings_table(findings, advisories, here, "", False, triage=can_triage) }}
   {% else %}
   {{ empty("No findings for this advisory", "Scan your code with its rules.", "aftershock scan ./my-service --advisory " ~ advisory.id) }}
   {% endif %}

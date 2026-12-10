@@ -5,69 +5,75 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{% block title %}Aftershock{% endblock %} · Aftershock</title>
+<link rel="preload" href="/static/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/theme.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
-<body data-can-triage="{{ 'yes' if request is defined and can(request, 'triager') else 'no' }}">
+{% set can_triage = request is defined and can(request, "triager") %}
+<body data-can-triage="{{ 'yes' if can_triage else 'no' }}">
 {% from "_macros.html" import icon %}
 <a class="skip" href="#content">Skip to content</a>
-<div class="app">
-  <aside class="sidebar">
-    <div class="sidebar-inner">
-      <a class="brand" href="/"><span class="brand-mark">{{ icon("pulse") }}</span>Aftershock</a>
-      <nav aria-label="Main" style="display: contents;">
-        <a class="nav-item" href="/"{% if nav == 'overview' %} aria-current="page"{% endif %}>{{ icon("overview") }}<span class="label">Overview</span></a>
-        <a class="nav-item" href="/findings?status=new"{% if nav == 'findings' %} aria-current="page"{% endif %}>{{ icon("inbox") }}<span class="label">Findings</span>
-          {%- if shell %}<span class="badge badge-brand" data-count="new" aria-label="{{ shell.open }} need triage"{% if not shell.open %} hidden{% endif %}>{{ shell.open }}</span>{% endif %}</a>
-        <a class="nav-item" href="/rules"{% if nav == 'rules' %} aria-current="page"{% endif %}>{{ icon("rules") }}<span class="label">Rules</span>
-          {%- if shell and shell.review %}<span class="badge badge-warn" aria-label="{{ shell.review }} rules need review" title="{{ shell.review }} need review">{{ shell.review }}</span>
-          {%- elif shell %}<span class="count">{{ shell.rules }}</span>{% endif %}</a>
-        <a class="nav-item" href="/advisories"{% if nav == 'advisories' %} aria-current="page"{% endif %}>{{ icon("shield") }}<span class="label">Advisories</span>
-          {%- if shell %}<span class="count">{{ shell.advisories }}</span>{% endif %}</a>
-        <div class="nav-sep" role="separator"></div>
-        <a class="nav-item export" href="/export/rules.yaml" download>{{ icon("download") }}<span class="label">Rule pack (Semgrep)</span></a>
-        <a class="nav-item export" href="/export/findings.sarif" download>{{ icon("download") }}<span class="label">SARIF report</span></a>
-      </nav>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/" translate="no"><span class="brand-mark">{{ icon("pulse") }}</span>Aftershock</a>
+    <nav class="nav" aria-label="Main">
+      {#- aria-current: "page" on the section's own list, "true" on pages inside the section #}
+      {%- set at = request.url.path if request is defined else "" %}
+      <a class="nav-item" href="/"{% if nav == 'overview' %} aria-current="page"{% endif %}><span>Overview</span></a>
+      <a class="nav-item" href="/findings?status=new"{% if nav == 'findings' %} aria-current="{{ 'page' if at == '/findings' else 'true' }}"{% endif %}><span>Findings</span>
+        {%- if shell %}<span class="count count-accent" data-count="new" data-hide-zero aria-label="{{ shell.open }} need triage"{% if not shell.open %} hidden{% endif %}>{{ shell.open }}</span>{% endif %}</a>
+      <a class="nav-item" href="/rules"{% if nav == 'rules' %} aria-current="{{ 'page' if at == '/rules' else 'true' }}"{% endif %}><span>Rules</span>
+        {%- if shell and shell.review %}<span class="count count-warn" aria-label="{{ shell.review }} rules need review" title="{{ shell.review }} need review">{{ shell.review }}</span>{% endif %}</a>
+      <a class="nav-item" href="/advisories"{% if nav == 'advisories' %} aria-current="{{ 'page' if at == '/advisories' else 'true' }}"{% endif %}><span>Advisories</span></a>
+    </nav>
+    <div class="topbar-tools">
+      <details class="menu" data-menu>
+        <summary class="btn btn-ghost btn-sm" aria-label="Export">{{ icon("download", 14) }}<span class="hide-phone">Export</span>{{ icon("chevron-down", 14) }}</summary>
+        <div class="menu-list">
+          <a class="menu-item" href="/export/rules.yaml" download>Rule pack<small>Active rules as one Semgrep YAML file</small></a>
+          <a class="menu-item" href="/export/findings.sarif" download>SARIF report<small>Every finding that is not dismissed, for code scanning</small></a>
+        </div>
+      </details>
+      <button type="button" class="btn btn-ghost btn-sm btn-icon" data-open-shortcuts data-needs-js aria-label="Keyboard shortcuts" aria-keyshortcuts="?" title="Keyboard shortcuts (?)">{{ icon("keyboard") }}</button>
+      <div class="theme-switch" role="group" aria-label="Theme" data-needs-js>
+        <button type="button" data-theme-set="light" aria-pressed="false" aria-label="Light theme" title="Light">{{ icon("sun") }}</button>
+        <button type="button" data-theme-set="dark" aria-pressed="false" aria-label="Dark theme" title="Dark">{{ icon("moon") }}</button>
+        <button type="button" data-theme-set="system" aria-pressed="true" aria-label="Match the system theme" title="Match system">{{ icon("monitor") }}</button>
+      </div>
       {%- set who = request.state.user if request is defined and request.state.user is defined else none %}
       {%- if who %}
-      <div class="account">
-        <span class="avatar" aria-hidden="true">{{ who[:1]|upper }}</span>
-        {%- set role = request.state.role if request.state.role is defined else none %}
-        <span class="account-name" title="Signed in as {{ who }} ({{ role }})"><span class="visually-hidden">Signed in as </span>{{ who }}<span class="account-role">{{ role }}</span></span>
-        <form method="post" action="/logout"><button type="submit" class="btn btn-icon btn-sm" aria-label="Sign out" title="Sign out">{{ icon("logout") }}</button></form>
-      </div>
-      {%- endif %}
-      <div class="sidebar-foot">
-        <button type="button" class="btn btn-subtle btn-sm" data-open-shortcuts aria-keyshortcuts="?">Shortcuts <span class="kbd" style="display:inline-block">?</span></button>
-        <div class="theme-switch" role="group" aria-label="Theme">
-          <button type="button" data-theme-set="light" aria-pressed="false" title="Light">Light</button>
-          <button type="button" data-theme-set="dark" aria-pressed="false" title="Dark">Dark</button>
-          <button type="button" data-theme-set="system" aria-pressed="true" title="Follow the system">Auto</button>
+      {%- set role = request.state.role if request.state.role is defined else none %}
+      <details class="menu" data-menu>
+        <summary class="avatar" aria-label="Account: signed in as {{ who }}" title="Signed in as {{ who }}">{{ who[:1]|upper }}</summary>
+        <div class="menu-list">
+          <div class="menu-label"><span translate="no"><span>Signed in as </span>{{ who }}</span>{% if role %}<small>{{ role|capitalize }}: {{ {"viewer": "can look, not change", "triager": "can triage findings", "admin": "can triage and decide rules"}.get(role, "") }}</small>{% endif %}</div>
+          <div class="menu-sep" role="separator"></div>
+          <form method="post" action="/logout"><button type="submit" class="menu-item">Sign out</button></form>
         </div>
-      </div>
+      </details>
+      {%- endif %}
     </div>
-  </aside>
-  <main class="main" id="content" tabindex="-1">
-    <div class="page">
-{% block content %}{% endblock %}
-    </div>
-  </main>
-</div>
+  </div>
+</header>
 
-<div class="flags" id="flags" role="region" aria-label="Notifications" aria-live="polite"></div>
+<main class="page" id="content" tabindex="-1">
+{% block content %}{% endblock %}
+</main>
+
+<div class="flags" id="flags" role="region" aria-label="Notifications"></div>
 
 <dialog class="sheet" id="shortcuts" aria-labelledby="shortcuts-title">
   <div class="sheet-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2>
-    <form method="dialog"><button class="btn btn-icon" aria-label="Close">{{ icon("close") }}</button></form></div>
+    <form method="dialog"><button type="submit" class="btn btn-ghost btn-icon btn-sm" aria-label="Close">{{ icon("close") }}</button></form></div>
   <dl class="shortcuts">
-    <dt>Move between findings</dt><dd><span class="kbd">j</span> <span class="kbd">k</span></dd>
+    <dt>Next, previous finding</dt><dd><span class="kbd">j</span><span class="kbd">k</span></dd>
     <dt>Open the selected finding</dt><dd><span class="kbd">Enter</span></dd>
-    <dt>Confirm / dismiss</dt><dd><span class="kbd">c</span> <span class="kbd">d</span></dd>
-    <dt>Undo the last change</dt><dd><span class="kbd">u</span></dd>
+    {% if can_triage %}<dt>Confirm, dismiss</dt><dd><span class="kbd">c</span><span class="kbd">d</span></dd>
+    <dt>Undo the last change</dt><dd><span class="kbd">u</span></dd>{% endif %}
     <dt>Search</dt><dd><span class="kbd">/</span></dd>
-    <dt>Go to overview / findings / rules / advisories</dt><dd><span class="kbd">g</span> then <span class="kbd">o</span> <span class="kbd">f</span> <span class="kbd">r</span> <span class="kbd">a</span></dd>
-    <dt>This list</dt><dd><span class="kbd">?</span></dd>
+    <dt>Go to overview, findings, rules, advisories</dt><dd><span class="kbd">g</span> then <span class="kbd">o</span><span class="kbd">f</span><span class="kbd">r</span><span class="kbd">a</span></dd>
+    <dt>Show this list</dt><dd><span class="kbd">?</span></dd>
   </dl>
 </dialog>
 </body>

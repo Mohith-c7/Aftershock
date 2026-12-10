@@ -1,11 +1,9 @@
-{# Shared pieces. Icons are inline stroke SVG (no icon font, no network). #}
+{# Shared components. Use these instead of writing the markup again: see docs/DESIGN.md.
+   Icons are inline stroke SVG (no icon font, no network). #}
 
 {% macro icon(name, size=16) -%}
 <svg class="icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-{%- if name == "overview" -%}<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>
-{%- elif name == "inbox" -%}<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
-{%- elif name == "rules" -%}<path d="m12 2 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>
-{%- elif name == "shield" -%}<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+{%- if name == "pulse" -%}<path d="M2 12h4l2-6 4 12 3-9 2 3h5"/>
 {%- elif name == "download" -%}<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>
 {%- elif name == "search" -%}<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
 {%- elif name == "copy" -%}<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>
@@ -13,124 +11,153 @@
 {%- elif name == "check" -%}<path d="M20 6 9 17l-5-5"/>
 {%- elif name == "close" -%}<path d="M6 6l12 12M18 6 6 18"/>
 {%- elif name == "external" -%}<path d="M7 17 17 7"/><path d="M8 7h9v9"/>
-{%- elif name == "pulse" -%}<path d="M2 12h4l2-6 4 12 3-9 2 3h5"/>
 {%- elif name == "alert" -%}<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><path d="M12 16h.01"/>
 {%- elif name == "logout" -%}<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>
 {%- elif name == "keyboard" -%}<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>
+{%- elif name == "chevron-left" -%}<path d="m15 18-6-6 6-6"/>
+{%- elif name == "chevron-right" -%}<path d="m9 18 6-6-6-6"/>
+{%- elif name == "chevron-down" -%}<path d="m6 9 6 6 6-6"/>
+{%- elif name == "sun" -%}<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+{%- elif name == "moon" -%}<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+{%- elif name == "monitor" -%}<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>
 {%- endif -%}
 </svg>
 {%- endmacro %}
 
-{# Filled 24px glyphs for states (success / error / warning / info / skipped). #}
+{# Filled 24px glyphs for states: ok / bad / warn / skip / info. #}
 {% macro state_icon(kind) -%}
-<svg class="dot-icon {{ {'ok': 'ok-fill', 'bad': 'bad-fill', 'warn': 'warn-fill', 'skip': 'skip-fill', 'info': 'skip-fill'}[kind] }}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+{%- set state = kind if kind in ("ok", "bad", "warn", "skip") else "info" -%}
+<svg class="state-icon state-{{ state }}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
 {%- if kind == "ok" -%}<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2-4-4 1.4-1.4 2.6 2.6 5.6-5.6 1.4 1.4-7 7z"/>
 {%- elif kind == "bad" -%}<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
 {%- elif kind == "warn" -%}<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM13 17h-2v-2h2v2zm0-4h-2V9h2v4z"/>
+{%- elif kind == "skip" -%}<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm5 11H7v-2h10v2z"/>
 {%- else -%}<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
 {%- endif -%}
 </svg>
 {%- endmacro %}
 
-{# Severity: Jira-style priority glyph + word, never colour alone. #}
+{# Severity as a magnitude gauge: 4 bars, filled by severity, plus the word. Never colour alone. #}
 {% macro sev(severity) -%}
 {%- set s = severity|sev -%}
-<span class="sev sev-{{ s }}"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-{%- if s == "critical" %}<path d="M3 8l5-5 5 5M3 13l5-5 5 5"/>{% elif s == "high" %}<path d="M3 10l5-5 5 5"/>
-{%- elif s == "medium" %}<path d="M3 6h10M3 10h10"/>{% elif s == "low" %}<path d="M3 6l5 5 5-5"/>{% else %}<circle cx="8" cy="8" r="5"/>{% endif -%}
-</svg>{{ "Unrated" if s == "unknown" else s|capitalize }}</span>
+<span class="sev sev-{{ s }}"><svg class="sev-bars" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1" y="10" width="2.5" height="4" rx="1"/><rect x="5" y="7" width="2.5" height="7" rx="1"/><rect x="9" y="4" width="2.5" height="10" rx="1"/><rect x="13" y="1" width="2.5" height="13" rx="1"/></svg>{{ "Unrated" if s == "unknown" else s|capitalize }}</span>
 {%- endmacro %}
 
+{# Finding status. app.js mirrors these labels and classes (STATUS_TEXT). #}
 {% macro finding_status(value) -%}
-<span class="loz loz-{{ value }}" data-status-loz>{{ {"new": "To triage", "confirmed": "Confirmed", "dismissed": "Dismissed"}.get(value, value) }}</span>
+<span class="badge badge-{{ value }}" data-status-badge>{{ {"new": "To triage", "confirmed": "Confirmed", "dismissed": "Dismissed"}.get(value, value) }}</span>
 {%- endmacro %}
-
-{# Kept as "status" for templates that show finding statuses. #}
-{% macro status(value) -%}{{ finding_status(value) }}{%- endmacro %}
 
 {% macro rule_status(rule) -%}
 {%- set v = rule.validation -%}
-{%- if rule.superseded_by is not none -%}<span class="loz" title="Replaced by a newer version (#{{ rule.superseded_by }})">Superseded</span>
-{%- elif rule.status == "validated" -%}<span class="loz loz-active">Active</span>
-{%- elif rule.status == "review" -%}<span class="loz loz-warn" title="Passed validation but also matches code after the fix">Needs review</span>
-{%- elif rule.status == "rejected" and v and v.passed -%}<span class="loz">Retired</span>
-{%- elif rule.status == "rejected" -%}<span class="loz loz-confirmed">Failed</span>
-{%- else -%}<span class="loz loz-warn">Draft</span>{%- endif -%}
+{%- if rule.superseded_by is not none -%}<span class="badge" title="Replaced by a newer version (#{{ rule.superseded_by }})">Superseded</span>
+{%- elif rule.status == "validated" -%}<span class="badge badge-good">Active</span>
+{%- elif rule.status == "review" -%}<span class="badge badge-warn" title="Passed validation but also matches code after the fix">Needs review</span>
+{%- elif rule.status == "rejected" and v and v.passed -%}<span class="badge">Retired</span>
+{%- elif rule.status == "rejected" -%}<span class="badge badge-bad">Failed</span>
+{%- else -%}<span class="badge">Draft</span>{%- endif -%}
 {%- endmacro %}
 
-{% macro badge(value) -%}
-<span class="loz {{ 'loz-active' if value == 'pass' else 'loz-confirmed' if value == 'fail' else '' }} st-{{ value }}">{{ value }}</span>
+{# Overall validation result: pass / fail. #}
+{% macro result_badge(value) -%}
+<span class="badge {{ 'badge-good' if value == 'pass' else 'badge-bad' if value == 'fail' else '' }} st-{{ value }}">{{ {"pass": "Passed", "fail": "Failed"}.get(value, value) }}</span>
+{%- endmacro %}
+
+{% macro rule_origin(rule) -%}
+{{ "Hand-written" if rule.explanation == "hand-written" else "Claude, %d round%s"|format(rule.rounds, "" if rule.rounds == 1 else "s") }}
 {%- endmacro %}
 
 {% macro advisory_link(advisory_id) -%}
-<a class="nowrap" href="/advisories/{{ advisory_id|urlencode }}">{{ advisory_id }}</a>
+<a class="nowrap" href="/advisories/{{ advisory_id|urlencode }}" translate="no">{{ advisory_id }}</a>
+{%- endmacro %}
+
+{% macro commit_link(url) -%}
+<a class="mono" href="{{ url }}" translate="no">{{ url.rsplit("/", 1)[-1][:7] }}</a>
 {%- endmacro %}
 
 {% macro ago(ts) -%}
 {%- if ts -%}<time datetime="{{ ts|iso }}" title="{{ ts }} UTC" data-ago>{{ ts|ago }}</time>{%- endif -%}
 {%- endmacro %}
 
-{% macro copy_button(text, label="Copy", compact=True) -%}
-<button type="button" class="btn btn-subtle {{ 'btn-sm' if compact }}" data-copy="{{ text }}" aria-label="{{ label }}">{{ icon("copy", 14) }}<span data-copy-label>{{ label }}</span></button>
+{% macro copy_button(text, label="Copy") -%}
+<button type="button" class="btn btn-ghost btn-sm" data-copy="{{ text }}" data-needs-js>{{ icon("copy", 14) }}<span data-copy-label>{{ label }}</span></button>
+{%- endmacro %}
+
+{# A shell command the reader is meant to run, with a copy button. #}
+{% macro command(text) -%}
+<span class="cmd" translate="no">{{ text }}{{ copy_button(text, "Copy") }}</span>
 {%- endmacro %}
 
 {% macro triage_form(f, status_to, label, here, cls="btn-sm", key="") -%}
 <form class="inline" method="post" action="/findings/{{ f.id }}/status" data-triage>
   <input type="hidden" name="status" value="{{ status_to }}"><input type="hidden" name="next" value="{{ here }}">
-  <button type="submit" class="btn {{ cls }}" data-status="{{ status_to }}">{{ label }}{% if key %} <span class="kbd">{{ key }}</span>{% endif %}</button>
+  <button type="submit" class="btn {{ cls }}" data-status="{{ status_to }}">{{ label }}{% if key %} <span class="kbd" aria-hidden="true">{{ key }}</span>{% endif %}</button>
 </form>
 {%- endmacro %}
 
+{# Row actions. app.js rebuilds the same buttons after a status change (swapActions). #}
 {% macro triage_actions(f, here) -%}
 <span class="row-actions">
 {%- if f.status == "new" -%}
-  {{ triage_form(f, "confirmed", "Confirm", here, "btn-sm", "c") }}{{ triage_form(f, "dismissed", "Dismiss", here, "btn-sm btn-subtle", "d") }}
+  {{ triage_form(f, "confirmed", "Confirm", here, "btn-sm", "c") }}{{ triage_form(f, "dismissed", "Dismiss", here, "btn-sm btn-ghost", "d") }}
 {%- elif f.status == "confirmed" -%}
-  {{ triage_form(f, "new", "Reopen", here, "btn-sm btn-subtle") }}{{ triage_form(f, "dismissed", "Dismiss", here, "btn-sm btn-subtle", "d") }}
+  {{ triage_form(f, "new", "Reopen", here, "btn-sm btn-ghost") }}{{ triage_form(f, "dismissed", "Dismiss", here, "btn-sm btn-ghost", "d") }}
 {%- else -%}
-  {{ triage_form(f, "new", "Reopen", here, "btn-sm btn-subtle") }}{{ triage_form(f, "confirmed", "Confirm", here, "btn-sm btn-subtle", "c") }}
+  {{ triage_form(f, "new", "Reopen", here, "btn-sm btn-ghost") }}{{ triage_form(f, "confirmed", "Confirm", here, "btn-sm btn-ghost", "c") }}
 {%- endif -%}
 </span>
 {%- endmacro %}
 
-{% macro finding_title(f, advisories) -%}
-{%- set a = advisories.get(f.advisory_id) -%}
-{{ (a.summary if a and a.summary else f.advisory_id) }}
-{%- endmacro %}
-
-{% macro findings_table(findings, advisories, here, show_target=True, triage=True) -%}
+{# Findings, grouped by advisory so each row shows only what differs: where the match is.
+   `filter` is the status this list is limited to ("" for every status): rows that leave it
+   animate out, and the Status column is only shown when it varies. Pass grouped=False on a
+   page that is already about one advisory, and triage=False for an account that may only look
+   (the server refuses its changes anyway). #}
+{% macro findings_table(findings, advisories, here, filter="", grouped=True, triage=True) -%}
 <div class="table-wrap">
-<table class="table stack" data-findings>
+<table class="table cards" data-findings data-filter="{{ filter }}">
   <thead><tr>
-    <th scope="col" class="col-sev">Severity</th><th scope="col">Finding</th><th scope="col">Location</th><th scope="col">Status</th>
-    <th scope="col" class="col-actions"><span class="sr-only">Actions</span></th>
+    <th scope="col">Location</th><th scope="col">Project</th><th scope="col">Found</th>
+    {%- if not filter %}<th scope="col">Status</th>{% endif %}
+    {%- if triage %}<th scope="col" class="col-actions"><span class="sr-only">Actions</span></th>{% endif %}
   </tr></thead>
-  <tbody>
-  {%- for f in findings %}{% set a = advisories.get(f.advisory_id) %}
-  <tr data-finding="{{ f.id }}" data-status="{{ f.status }}" data-href="/findings/{{ f.id }}" class="{{ 'is-dismissed' if f.status == 'dismissed' }}">
-    <td class="col-sev">{{ sev(a.severity if a else '') }}</td>
-    <td class="main-cell">
-      <a class="title" href="/findings/{{ f.id }}">{{ finding_title(f, advisories) }}</a>
-      <div class="meta">{{ f.advisory_id }}{% if a and a.package %} · {{ a.package }}{% endif %}{% if f.created_at %} · {{ ago(f.created_at) }}{% endif %}</div>
-    </td>
-    <td class="loc-cell">
-      <div class="loc">{{ f.path }}:{{ f.start_line }}{% if f.end_line > f.start_line %}-{{ f.end_line }}{% endif %}</div>
-      {% if f.snippet.strip() %}<div class="code-line" title="{{ f.snippet.strip() }}">{{ f.snippet.strip().splitlines()[0] }}</div>{% endif %}
-      {% if show_target %}<div class="meta">{{ f.target }}</div>{% endif %}
-    </td>
-    <td>{{ finding_status(f.status) }}</td>
-    <td class="col-actions">{% if triage %}{{ triage_actions(f, here) }}{% endif %}</td>
-  </tr>
-  {%- endfor %}
+  {%- for advisory_id, items in findings|runs %}{% set a = advisories.get(advisory_id) %}
+  <tbody data-group>
+    {%- if grouped %}
+    <tr class="group-row"><th colspan="{{ 3 + (0 if filter else 1) + (1 if triage else 0) }}" scope="rowgroup"><div class="group-head">
+      {{ sev(a.severity if a else '') }}
+      <a class="group-title" href="/advisories/{{ advisory_id|urlencode }}">{{ a.summary if a and a.summary else advisory_id }}</a>
+      <span class="group-meta"><span translate="no">{{ advisory_id }}</span>{% if a and a.package %} in <span translate="no">{{ a.package }}</span>{% endif %}</span>
+    </div></th></tr>
+    {%- endif %}
+    {%- for f in items %}
+    <tr data-finding="{{ f.id }}" data-status="{{ f.status }}" data-href="/findings/{{ f.id }}" class="{{ 'is-dismissed' if f.status == 'dismissed' }}">
+      <th scope="row" class="cell-loc">
+        {%- set where = f.path ~ ":" ~ f.start_line ~ (("-" ~ f.end_line) if f.end_line > f.start_line else "") %}
+        <a class="loc clip-start" href="/findings/{{ f.id }}" title="{{ where }}" translate="no"><bdi dir="ltr">{{ where }}</bdi></a>
+        {% if f.snippet.strip() %}{% set line = f.snippet.strip().splitlines()[0] %}<div class="code-line clip" title="{{ line }}" translate="no">{{ line }}</div>{% endif %}
+      </th>
+      <td class="cell-target"><span class="clip" title="{{ f.target }}" translate="no">{{ f.target }}</span></td>
+      <td class="cell-age">{{ ago(f.created_at) }}</td>
+      {%- if not filter %}<td>{{ finding_status(f.status) }}</td>{% endif %}
+      {%- if triage %}<td class="col-actions">{{ triage_actions(f, here) }}</td>{% endif %}
+    </tr>
+    {%- endfor %}
   </tbody>
+  {%- endfor %}
 </table>
 </div>
 {%- endmacro %}
 
+{# Keyboard hints under a findings list (hidden on touch screens). #}
+{% macro triage_hint(triage=True) -%}
+<span class="hint" aria-hidden="true" data-needs-js><span><span class="kbd">j</span><span class="kbd">k</span> move</span><span><span class="kbd">Enter</span> open</span>{% if triage %}<span><span class="kbd">c</span> confirm</span><span><span class="kbd">d</span> dismiss</span><span><span class="kbd">u</span> undo</span>{% endif %}</span>
+{%- endmacro %}
+
 {# "1–50 of 230" plus Previous / Next links that keep the page's filters (`query`). #}
 {% macro pager(path, query, page_no, pages, shown, total, page_size) -%}
-<span class="actions" style="align-items: center;">
-  <span>{{ (page_no - 1) * page_size + 1 }}–<span data-range-end>{{ (page_no - 1) * page_size + shown }}</span> of <span data-range-total>{{ total }}</span></span>
+<span class="actions">
+  <span class="num">{{ (page_no - 1) * page_size + 1 }}–<span data-range-end>{{ (page_no - 1) * page_size + shown }}</span> of <span data-range-total>{{ total }}</span></span>
   {% if pages > 1 %}
   {% set prev_q = dict(query, page=page_no - 1) %}{% set next_q = dict(query, page=page_no + 1) %}
   {% if page_no > 1 %}<a class="btn btn-sm" href="{{ path }}?{{ prev_q|urlencode }}" rel="prev">Previous</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Previous</span>{% endif %}
@@ -139,11 +166,12 @@
 </span>
 {%- endmacro %}
 
-{% macro empty(title, text, command="", action_href="", action_label="") -%}
-<div class="empty">
-  <h3>{{ title }}</h3>
+{# Empty state: what this place is for and the one thing to do next. #}
+{% macro empty(title, text, command_text="", action_href="", action_label="", plain=False) -%}
+<div class="empty {{ 'empty-plain' if plain }}">
+  <p class="empty-title">{{ title }}</p>
   <p>{{ text }}</p>
-  {% if command %}<span class="cmd">{{ command }}{{ copy_button(command, "Copy") }}</span>{% endif %}
-  {% if action_href %}<a class="btn" href="{{ action_href }}">{{ action_label }}</a>{% endif %}
+  {% if command_text %}<div class="empty-action">{{ command(command_text) }}</div>{% endif %}
+  {% if action_href %}<a class="btn empty-action" href="{{ action_href }}">{{ action_label }}</a>{% endif %}
 </div>
 {%- endmacro %}

@@ -285,7 +285,9 @@ def test_rule_can_be_retired_and_reenabled(client: TestClient, db: dict):
 
 
 def test_overview_counts_are_inside_links(client: TestClient, db: dict):
-    assert 'aria-label="1 validated rules"' in client.get("/").text
+    page = client.get("/").text
+    assert '<a href="/rules?status=validated">1 active</a>' in page
+    assert '<a href="/findings?status=confirmed"><span data-count="confirmed">0</span> confirmed</a>' in page
 
 
 # ---- redesigned dashboard ---------------------------------------------------------------------
@@ -294,7 +296,7 @@ def test_stylesheet_is_served_locally(client: TestClient):
     page = client.get("/").text
     assert '<link rel="stylesheet" href="/static/app.css">' in page
     css = client.get("/static/app.css")
-    assert css.status_code == 200 and "--brand" in css.text
+    assert css.status_code == 200 and "--accent" in css.text
     assert "https://" not in page.split("<body>")[0]  # nothing loaded from the network
 
 
@@ -410,3 +412,13 @@ def test_review_rule_page_and_accept(tmp_path):
     assert "Retire this rule" in c.get(f"/rules/{rid}").text
     undo = c.post(f"/rules/{rid}/status", data={"status": "review"}, headers={"Accept": "application/json"})
     assert undo.json()["status"] == "review" and "Accept rule" in c.get(f"/rules/{rid}").text
+
+
+def test_static_files_can_be_kept_but_pages_cannot(client):
+    """Fonts, the stylesheet and the script are public: the browser may keep them and revalidate.
+    Pages hold findings, so they are never stored."""
+    font = client.get("/static/Geist-Variable.woff2")
+    assert font.status_code == 200 and font.headers["cache-control"] == "no-cache"
+    again = client.get("/static/Geist-Variable.woff2", headers={"If-None-Match": font.headers["etag"]})
+    assert again.status_code == 304
+    assert client.get("/").headers["cache-control"] == "no-store"

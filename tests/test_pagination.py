@@ -157,14 +157,14 @@ def test_findings_filtered_by_advisory_keep_the_filter_in_links(big):
 def test_advisory_and_rule_lists_are_paged(big):
     c = TestClient(create_app(big), base_url="http://127.0.0.1")
     first = c.get("/advisories").text
-    assert first.count('class="col-sev"><span class="sev') == PAGE_SIZE and "1–" in first and "of <span data-range-total>120" in first
+    assert first.count('class="title break" href="/advisories/') == PAGE_SIZE and "1–" in first and "of <span data-range-total>120" in first
     third = c.get("/advisories?page=3").text
-    assert third.count('class="col-sev"><span class="sev') == 120 - 2 * PAGE_SIZE
+    assert third.count('class="title break" href="/advisories/') == 120 - 2 * PAGE_SIZE
     rules = c.get("/rules").text
-    assert rules.count('class="title mono" href="/rules/') == PAGE_SIZE
-    assert c.get("/rules?page=2").text.count('class="title mono" href="/rules/') == 60 - PAGE_SIZE
+    assert rules.count('class="title break" href="/rules/') == PAGE_SIZE
+    assert c.get("/rules?page=2").text.count('class="title break" href="/rules/') == 60 - PAGE_SIZE
     review = c.get("/rules?status=review").text
-    assert review.count('class="title mono" href="/rules/') == 15
+    assert review.count('class="title break" href="/rules/') == 15
 
 
 def test_advisory_page_links_to_all_its_findings(big):

@@ -1,10 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Error {{ status }}{% endblock %}
 {% block content %}
-<div class="empty" style="padding-top: 96px;">
-  <p class="subtlest" style="margin-bottom: 8px;">Error {{ status }}</p>
-  <h3>{% if status == 404 %}We couldn't find that page{% elif status == 400 %}That request didn't work{% elif status == 413 %}That was too much data{% elif status == 403 %}You can't do that{% else %}Something went wrong{% endif %}</h3>
-  <p>{{ message }}</p>
-  <a class="btn btn-primary" href="/">Back to the overview</a>
+<div class="empty empty-page">
+  <h1>{% if status == 404 %}We couldn't find that page{% elif status == 400 %}That request didn't work{% elif status == 413 %}That was too much data{% elif status == 403 %}You can't do that{% else %}Something went wrong{% endif %}</h1>
+  <p class="break">{{ message }} <span class="text-3 nowrap">(error {{ status }})</span></p>
+  <a class="btn btn-primary empty-action" href="/">Back to the overview</a>
 </div>
 {% endblock %}

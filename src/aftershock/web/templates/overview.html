@@ -1,89 +1,81 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, sev, triage_actions, finding_title, rule_status, empty, ago %}
+{% from "_macros.html" import icon, findings_table, triage_hint, rule_status, rule_origin, empty, ago %}
 {% block title %}Overview{% endblock %}
 {% block content %}
 <header class="page-head">
-  <h1>Overview</h1>
-  <div class="actions">
-    <a class="btn" href="/export/rules.yaml" download>{{ icon("download") }}Rule pack</a>
-    <a class="btn" href="/export/findings.sarif" download>{{ icon("download") }}SARIF report</a>
+  <div class="page-head-main">
+    <h1>Overview</h1>
+    <p class="page-sub">
+      {%- if finding_counts.new %}<span data-count="new">{{ finding_counts.new }}</span> to triage in {{ n_targets }} project{{ '' if n_targets == 1 else 's' }}
+        {%- if rule_counts.review %}, and {{ rule_counts.review }} rule{{ '' if rule_counts.review == 1 else 's' }} waiting for {{ 'your review' if can(request, 'admin') else 'review' }}{% endif %}.
+      {%- elif rule_counts.review %}No findings to triage. {{ rule_counts.review }} rule{{ '' if rule_counts.review == 1 else 's' }} waiting for {{ 'your review' if can(request, 'admin') else 'review' }}.
+      {%- elif n_findings %}Nothing needs you right now.
+      {%- else %}Aftershock turns a security fix into a Semgrep rule, then looks for the same bug elsewhere.{% endif %}</p>
   </div>
 </header>
 
-<nav class="summary" aria-label="Summary">
-  <a href="/findings?status=new"><span class="num {{ 'attention' if finding_counts.new }}" data-count="new">{{ finding_counts.new }}</span><span class="lbl">to triage</span></a>
-  <a href="/findings?status=confirmed"><span class="num" data-count="confirmed">{{ finding_counts.confirmed }}</span><span class="lbl">confirmed</span>
-    <span class="extra">· <span data-count="dismissed">{{ finding_counts.dismissed }}</span> dismissed</span></a>
-  <a href="/rules?status=validated" aria-label="{{ rule_counts.validated }} validated rules"><span class="num">{{ rule_counts.validated }}</span><span class="lbl">active rule{{ '' if rule_counts.validated == 1 else 's' }}</span>
-    {% if rule_counts.review %}<span class="extra">· {{ rule_counts.review }} to review</span>{% endif %}</a>
-  <a href="/advisories"><span class="num">{{ n_advisories }}</span><span class="lbl">advisor{{ 'y' if n_advisories == 1 else 'ies' }} tracked</span></a>
-</nav>
-
 <div class="split">
-  <section class="primary" aria-labelledby="queue-h">
-    <div>
+  <div class="primary">
+    <section class="section" aria-labelledby="queue-h">
       <div class="section-head">
-        <h2 id="queue-h">Triage queue<span class="n" data-count="new">{{ finding_counts.new }}</span></h2>
-        <a href="/findings?status=new">Open inbox</a>
+        <h2 id="queue-h">Triage queue</h2>
+        {% if finding_counts.new > triage|length %}<a href="/findings?status=new">All <span data-count="new">{{ finding_counts.new }}</span> to triage</a>{% endif %}
       </div>
       {% if triage %}
-      <div class="table-wrap">
-      <table class="table stack" data-findings data-filter="new">
-        <tbody>
-        {% for f in triage %}{% set a = advisories.get(f.advisory_id) %}
-        <tr data-finding="{{ f.id }}" data-status="{{ f.status }}" data-href="/findings/{{ f.id }}">
-          <td class="col-sev">{{ sev(a.severity if a else '') }}</td>
-          <td class="main-cell">
-            <a class="title" href="/findings/{{ f.id }}">{{ finding_title(f, advisories) }}</a>
-            <div class="meta"><span class="mono small">{{ f.path }}:{{ f.start_line }}</span> · {{ f.target }}{% if a and a.package %} · {{ a.package }}{% endif %}{% if f.created_at %} · {{ ago(f.created_at) }}{% endif %}</div>
-          </td>
-          <td class="col-actions">{% if can(request, "triager") %}{{ triage_actions(f, here) }}{% endif %}</td>
-        </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-      </div>
-      {% if can(request, "triager") %}<p class="table-foot" style="margin-top: 12px;"><span>Select a row with <span class="kbd">j</span> <span class="kbd">k</span>, then <span class="kbd">c</span> confirm or <span class="kbd">d</span> dismiss.</span></p>{% endif %}
+      {{ findings_table(triage, advisories, here, "new", triage=can_triage) }}
+      <div class="table-foot">{{ triage_hint(can_triage) }}</div>
       {% elif n_findings %}
-      {{ empty("You're all caught up", "Every finding has been confirmed or dismissed. New ones appear here after a scan.", "", "/findings?status=confirmed", "View confirmed findings") }}
+      {{ empty("You're all caught up", "Every finding is confirmed or dismissed. New ones appear here after a scan.", "", "/findings?status=confirmed", "View confirmed findings") }}
       {% else %}
       {{ empty("No findings yet", "Scan a project with your active rules to find variants of known bugs.", "aftershock scan ./my-service") }}
       {% endif %}
-    </div>
-  </section>
+    </section>
+  </div>
 
   <aside class="rail">
-    <section aria-labelledby="rules-h">
+    <section class="section" aria-labelledby="rules-h">
       <div class="section-head"><h2 id="rules-h">Rules</h2><a href="/rules">All rules</a></div>
       {% if recent_rules %}
-      <div class="rows">
+      <div class="list">
         {% for r in recent_rules %}{% set v = r.validation %}
-        <a class="row-link" href="/rules/{{ r.id }}">
-          <span class="grow"><span class="mono" style="display:block; overflow-wrap:anywhere;">{{ r.rule_id }}</span>
-            <span class="small subtlest">{{ "Hand-written" if r.explanation == "hand-written" else "Claude, %d round%s"|format(r.rounds, "" if r.rounds == 1 else "s") }}{% if v and v.fixed_repo_matches > 0 %} · may be broad{% endif %}</span></span>
+        <a class="list-row" href="/rules/{{ r.id }}">
+          <span class="list-main"><span class="list-title break" translate="no">{{ r.rule_id }}</span>
+            <span class="list-sub">{{ rule_origin(r) }}{% if v and v.fixed_repo_matches > 0 and r.status != "review" %}, may be broad{% endif %}</span></span>
           {{ rule_status(r) }}
         </a>
         {% endfor %}
       </div>
       {% else %}
-      {{ empty("No rules yet", "Generate a rule from an advisory's fix.", "aftershock hunt GHSA-xxxx-xxxx-xxxx") }}
+      {{ empty("No rules yet", "Generate a rule from an advisory's fix.", "aftershock hunt GHSA-xxxx-xxxx-xxxx", plain=True) }}
       {% endif %}
     </section>
 
-    <section aria-labelledby="watch-h">
+    <section class="section" aria-labelledby="cov-h">
+      <div class="section-head"><h2 id="cov-h">Coverage</h2></div>
+      <div class="card"><dl class="props">
+        <dt>Advisories</dt><dd><a href="/advisories">{{ n_advisories }} tracked</a></dd>
+        <dt>Rules</dt><dd><a href="/rules?status=validated">{{ rule_counts.validated }} active</a>{% if rule_counts.review %}, <a href="/rules?status=review">{{ rule_counts.review }} to review</a>{% endif %}</dd>
+        <dt>Findings</dt><dd><a href="/findings?status=confirmed"><span data-count="confirmed">{{ finding_counts.confirmed }}</span> confirmed</a>, <a href="/findings?status=dismissed"><span data-count="dismissed">{{ finding_counts.dismissed }}</span> dismissed</a></dd>
+      </dl></div>
+    </section>
+
+    <section class="section" aria-labelledby="watch-h">
       <div class="section-head"><h2 id="watch-h">Advisory watcher</h2></div>
-      <dl class="props" style="margin-top: 12px;">
-        <dt>Status</dt>
-        <dd>{% if watch.cursors %}<span class="live-dot"></span>Following {{ watch.cursors.keys()|join(", ") }}{% else %}<span class="live-dot off"></span>Not running{% endif %}</dd>
-        {% if watch.cursors %}<dt>Last advisory</dt><dd>{% for eco, ts in watch.cursors.items() %}{{ eco }} {{ ago(ts) or ts }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>{% endif %}
+      {# The dashboard cannot see whether the watcher process is running, only what it last recorded. #}
+      <div class="card">
+      <dl class="props">
+        <dt>Following</dt>
+        <dd>{% if watch.cursors %}{{ watch.cursors.keys()|join(", ") }}{% else %}Nothing yet{% endif %}</dd>
+        {% if watch.cursors %}<dt>Last advisory</dt><dd>{% for eco, ts in watch.cursors.items() %}{{ eco }} {{ ago(ts) if ts|ago else ts }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
         <dt>Spend today</dt>
-        <dd>{% if watch.budget %}{% set pct = [100, (watch.spent / watch.budget * 100)|round|int]|min %}
+        <dd class="num">{% if watch.budget %}{% set pct = [100, (watch.spent / watch.budget * 100)|round|int]|min %}
           ${{ "%.2f"|format(watch.spent) }} of ${{ "%.2f"|format(watch.budget) }}
-          <div class="meter {{ 'hot' if pct >= 80 }}" role="meter" aria-label="Daily budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}"><span style="width: {{ [pct, 1]|max }}%"></span></div>
-          {% else %}${{ "%.2f"|format(watch.spent) }} · no limit{% endif %}</dd>
+          <div class="meter {{ 'meter-hot' if pct >= 80 }}" role="meter" aria-label="Daily budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}"><span style="--value: {{ [pct, 1]|max }}%"></span></div>
+          {% else %}${{ "%.2f"|format(watch.spent) }}, no limit{% endif %}</dd>
         <dt>Alerts</dt><dd>{{ "Webhook on" if watch.notify else "Off" }}</dd>
       </dl>
-      {% if not watch.cursors %}<p class="small subtle" style="margin-top: 12px;">Start it with <span class="cmd">aftershock watch --targets targets.txt</span></p>{% endif %}
+      {% if not watch.cursors %}<p class="text-2">Start it with <span class="cmd cmd-plain" translate="no">aftershock watch --targets targets.txt</span></p>{% endif %}
+      </div>
     </section>
   </aside>
 </div>

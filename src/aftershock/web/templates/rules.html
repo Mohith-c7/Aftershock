@@ -1,52 +1,60 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, rule_status, advisory_link, empty, ago, pager %}
+{% from "_macros.html" import icon, rule_status, rule_origin, commit_link, pager, empty, ago %}
 {% block title %}Rules{% endblock %}
 {% block content %}
 <header class="page-head">
-  <h1>Rules{% if advisory %} <span class="subtle" style="font-weight: 400;">for {{ advisory }}</span>{% endif %}</h1>
-  <a class="btn" href="/export/rules.yaml" download>{{ icon("download") }}Rule pack</a>
+  <div class="page-head-main">
+    <h1>Rules{% if advisory %} <span class="h-quiet">for <span translate="no">{{ advisory }}</span></span>{% endif %}</h1>
+    <p class="page-sub">Semgrep rules learned from security fixes. Only active rules are used by scans and the rule pack.</p>
+  </div>
+  {% if advisory %}<div class="actions"><a class="btn" href="/rules">Show all rules</a></div>{% endif %}
 </header>
 {% set labels = {"validated": "Active", "review": "Needs review", "rejected": "Retired or failed", "draft": "Draft", "superseded": "Superseded"} %}
-<section>
+<section class="section">
   <div class="toolbar">
     <nav class="tabs" aria-label="Status">
-      <a class="tab" href="/rules{% if advisory %}?advisory={{ advisory|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge">{{ total }}</span></a>
-      {% for s in statuses if s != "draft" or counts[s] %}
-      <a class="tab" href="/rules?status={{ s }}{% if advisory %}&amp;advisory={{ advisory|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>{{ labels[s] }} <span class="badge {{ 'badge-warn' if s == 'review' and counts[s] }}">{{ counts[s] }}</span></a>
+      <a class="tab" href="/rules{% if advisory %}?advisory={{ advisory|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="count">{{ total }}</span></a>
+      {#- drafts and superseded versions get a tab only when there are some #}
+      {% for s in statuses if s not in ("draft", "superseded") or counts[s] or status == s %}
+      <a class="tab" href="/rules?status={{ s }}{% if advisory %}&amp;advisory={{ advisory|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>{{ labels[s] }} <span class="count {{ 'count-warn' if s == 'review' and counts[s] }}">{{ counts[s] }}</span></a>
       {% endfor %}
     </nav>
   </div>
   {% if rules %}
   <div class="table-wrap">
-  <table class="table">
-    <thead><tr><th scope="col">Rule</th><th scope="col">Status</th><th scope="col">Checks</th><th scope="col">Learned from</th><th scope="col">Created</th></tr></thead>
+  <table class="table cards">
+    <thead><tr><th scope="col">Rule</th><th scope="col">Status</th><th scope="col">Checks passed</th><th scope="col">Learned from</th><th scope="col">Created</th></tr></thead>
     <tbody>
     {% for r in rules %}{% set v = r.validation %}{% set a = advisories.get(r.advisory_id) %}
     <tr>
-      <td>
-        <a class="title mono" href="/rules/{{ r.id }}" style="overflow-wrap: anywhere;">{{ r.rule_id }}</a>
-        <div class="meta">{{ r.advisory_id }}{% if a and a.package %} · {{ a.package }}{% endif %} · {{ r.language }} · {{ "hand-written" if r.explanation == "hand-written" else "Claude, %d round%s"|format(r.rounds, "" if r.rounds == 1 else "s") }}</div>
-      </td>
+      <th scope="row" class="cell-main">
+        <a class="title break" href="/rules/{{ r.id }}" translate="no">{{ r.rule_id }}</a>
+        <div class="meta"><span translate="no">{{ r.advisory_id }}</span>{% if a and a.package %} in <span translate="no">{{ a.package }}</span>{% endif %}, {{ r.language }}, {{ rule_origin(r)|lower if r.explanation == "hand-written" else rule_origin(r) }}</div>
+      </th>
       <td>{{ rule_status(r) }}</td>
-      <td class="nowrap">
+      <td class="nowrap" data-label="Checks passed">
         {% if v %}
-        {% set total_checks = 3 + (1 if v.near_fix >= 0 else 0) + (1 if v.mutant_checked else 0) + (1 if v.fixed_repo_matches >= 0 else 0) %}
-        {% set ok_checks = (1 if v.syntax_ok else 0) + (1 if v.matches_before > 0 else 0) + (1 if v.matches_after == 0 else 0) + (1 if v.near_fix > 0 else 0) + (1 if v.mutant_checked and v.matches_mutant > 0 and not v.mutant_missed else 0) + (1 if v.fixed_repo_matches == 0 else 0) %}
-        <span class="{{ '' if ok_checks == total_checks else 'subtle' }}">{{ ok_checks }}/{{ total_checks }}</span>
-        {% if v.passed and not v.mutant_checked %}<span class="small subtle" title="The rename check could not run">· rename not checked</span>{% endif %}
-        {% if v.fixed_repo_matches > 0 and r.status != "review" %}<span class="loz loz-warn" title="matches in the repository at the fix commit">May be broad</span>{% endif %}
-        {% else %}<span class="subtlest">Not run</span>{% endif %}
+        {% set total_checks = 3 + (1 if v.near_fix >= 0 else 0) + (1 if v.mutant_checked else 0) + (1 if v.fixed_repo_matches >= 0 else 0) + (1 if v.corpus_matches >= 0 else 0) %}
+        {% set ok_checks = (1 if v.syntax_ok else 0) + (1 if v.matches_before > 0 else 0) + (1 if v.matches_after == 0 else 0) + (1 if v.near_fix > 0 else 0) + (1 if v.mutant_checked and v.matches_mutant > 0 and not v.mutant_missed else 0) + (1 if v.fixed_repo_matches == 0 else 0) + (1 if v.corpus_matches == 0 else 0) %}
+        <span class="num {{ '' if ok_checks == total_checks else 'text-2' }}">{{ ok_checks }} of {{ total_checks }}</span>
+        {% if v.passed and not v.mutant_checked %}<div class="meta" title="The rename check could not run">rename not checked</div>{% endif %}
+        {% if v.fixed_repo_matches > 0 and r.status != "review" %}<div class="meta" title="It also matches the repository at the fix commit">may be broad</div>{% endif %}
+        {% else %}<span class="text-3">Not run</span>{% endif %}
       </td>
-      <td>{% if r.commit_url %}<a class="mono" href="{{ r.commit_url }}">{{ r.commit_url.rsplit("/", 1)[-1][:7] }}</a>{% else %}<span class="subtlest">unknown</span>{% endif %}</td>
-      <td class="nowrap subtle">{{ ago(r.created_at) }}</td>
+      <td data-label="Learned from">{% if r.commit_url %}{{ commit_link(r.commit_url) }}{% else %}<span class="text-3">Unknown</span>{% endif %}</td>
+      <td class="nowrap text-2" data-label="Created">{{ ago(r.created_at) }}</td>
     </tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
-  <div class="table-foot" style="margin-top: 12px;"><span></span>{{ pager("/rules", query, page_no, pages, rules|length, matching, page_size) }}</div>
+  <div class="table-foot table-foot-end">{{ pager("/rules", query, page_no, pages, rules|length, matching, page_size) }}</div>
   {% else %}
-  {{ empty("No rules" ~ (" here" if status else " yet"), "Generate a rule from an advisory's fix, or validate one you wrote.", "aftershock hunt GHSA-xxxx-xxxx-xxxx") }}
+  {% if total %}
+  {{ empty("No " ~ labels[status]|lower ~ " rules", "Rules in other states are on the All tab.", "", "/rules" ~ ("?advisory=" ~ advisory|urlencode if advisory else ""), "View all rules") }}
+  {% else %}
+  {{ empty("No rules yet", "Generate a rule from an advisory's fix, or validate one you wrote.", "aftershock hunt " ~ (advisory or "GHSA-xxxx-xxxx-xxxx")) }}
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

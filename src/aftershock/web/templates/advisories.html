@@ -1,37 +1,40 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, sev, empty, pager %}
+{% from "_macros.html" import icon, sev, pager, empty %}
 {% block title %}Advisories{% endblock %}
 {% block content %}
 <header class="page-head">
-  <h1>Advisories</h1>
-  <form method="get" action="/advisories" role="search">
+  <div class="page-head-main">
+    <h1>Advisories</h1>
+    <p class="page-sub">Published vulnerabilities Aftershock has read. Each fix commit is what a rule is learned from.</p>
+  </div>
+  <form class="actions" method="get" action="/advisories" role="search">
     <label class="search"><span class="sr-only">Search advisories</span>{{ icon("search") }}
-      <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Search" autocomplete="off" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
+      <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Package, GHSA or CVE id…" autocomplete="off" spellcheck="false" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
   </form>
 </header>
 
-<section>
+<section class="section">
   {% if advisories %}
   <div class="table-wrap">
-  <table class="table">
-    <thead><tr><th scope="col" class="col-sev">Severity</th><th scope="col">Advisory</th><th scope="col">Fix</th><th scope="col">Rules</th><th scope="col" style="text-align: right;">Open findings</th></tr></thead>
+  <table class="table cards">
+    <thead><tr><th scope="col">Severity</th><th scope="col">Advisory</th><th scope="col">Fix</th><th scope="col">Rules</th><th scope="col" class="col-num">Open findings</th></tr></thead>
     <tbody>
     {% for a in advisories %}{% set summary = rule_summary.get(a.id) %}
     <tr>
-      <td class="col-sev">{{ sev(a.severity) }}</td>
-      <td>
-        <a class="title" href="/advisories/{{ a.id|urlencode }}">{{ a.summary or a.id }}</a>
-        <div class="meta"><span class="nowrap">{{ a.id }}</span> · {{ a.package or "unknown package" }}{% if a.ecosystem %} · {{ a.ecosystem }}{% endif %}{% if a.cwe_ids %} · {{ a.cwe_ids|join(", ") }}{% endif %}</div>
-      </td>
-      <td>{% for c in a.fix_commits[:2] %}<div><a class="mono" href="{{ c.url }}">{{ c.repo_slug }}@{{ c.sha[:7] }}</a></div>{% else %}<span class="subtlest">none found</span>{% endfor %}</td>
-      <td class="nowrap">{% if summary and summary.validated %}<a href="/rules?advisory={{ a.id|urlencode }}">{{ summary.validated }} active</a>{% elif summary %}<a class="subtle" href="/rules?advisory={{ a.id|urlencode }}">{{ summary.values()|sum }} not active</a>{% else %}<span class="subtlest">none</span>{% endif %}</td>
-      <td style="text-align: right;">{% if open_by_adv[a.id] %}<a href="/findings?advisory={{ a.id|urlencode }}">{{ open_by_adv[a.id] }}</a>{% else %}<span class="subtlest">0</span>{% endif %}</td>
+      <td>{{ sev(a.severity) }}</td>
+      <th scope="row" class="cell-main">
+        <a class="title break" href="/advisories/{{ a.id|urlencode }}">{{ a.summary or a.id }}</a>
+        <div class="meta"><span class="nowrap" translate="no">{{ a.id }}</span> in <span translate="no">{{ a.package or "an unknown package" }}</span>{% if a.ecosystem %} ({{ a.ecosystem }}){% endif %}{% if a.cwe_ids %}, <span translate="no">{{ a.cwe_ids|join(", ") }}</span>{% endif %}</div>
+      </th>
+      <td class="cell-fix" data-label="Fix">{% for c in a.fix_commits[:2] %}<a class="clip" href="{{ c.url }}" title="{{ c.repo_slug }}@{{ c.sha[:7] }}" translate="no">{{ c.repo_slug }}@{{ c.sha[:7] }}</a>{% else %}<span class="text-3">None found</span>{% endfor %}</td>
+      <td class="nowrap" data-label="Rules">{% if summary and summary.validated %}<a href="/rules?advisory={{ a.id|urlencode }}">{{ summary.validated }} active</a>{% elif summary %}<a class="text-2" href="/rules?advisory={{ a.id|urlencode }}">{{ summary.values()|sum }} not active</a>{% else %}<span class="text-3">None</span>{% endif %}</td>
+      <td class="col-num" data-label="Open findings">{% if open_by_adv[a.id] %}<a href="/findings?advisory={{ a.id|urlencode }}" aria-label="{{ open_by_adv[a.id] }} open findings">{{ open_by_adv[a.id] }}</a>{% else %}<span class="text-3">0</span>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
-  <div class="table-foot" style="margin-top: 12px;"><span></span>{{ pager("/advisories", query, page_no, pages, advisories|length, total, page_size) }}</div>
+  <div class="table-foot table-foot-end">{{ pager("/advisories", query, page_no, pages, advisories|length, total, page_size) }}</div>
   {% elif q %}
   {{ empty("No advisories match “" ~ q ~ "”", "Try a package name, a GHSA or CVE id.", "", "/advisories", "Clear search") }}
   {% else %}
