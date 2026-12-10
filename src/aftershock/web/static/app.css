@@ -180,6 +180,14 @@ tr.is-selected .btn .kbd { display: inline-block; }
 .split > .rail { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 32px; }
 .props { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px 16px; }
 .props dt { color: var(--text-subtle); }
+.versions { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.versions li { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "n id st" "n when when";
+               gap: 0 8px; padding: 6px 8px; border-radius: 3px; align-items: center; }
+.versions li[aria-current] { background: var(--selected-bg); }
+.versions .ver-n { grid-area: n; font-weight: 700; color: var(--text-subtle); }
+.versions .ver-id { grid-area: id; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.versions .loz { grid-area: st; }
+.versions .ver-when { grid-area: when; font-size: 12px; }
 .props dd { min-width: 0; overflow-wrap: anywhere; }
 .rows > * { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); color: var(--text); }
 .rows > *:last-child { border-bottom: 0; }
@@ -360,6 +368,7 @@ dialog.sheet[open] { animation: flag-in var(--medium) var(--ease); }
 .avatar { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--selected-bg);
           color: var(--selected-text); font-size: 12px; font-weight: 700; }
 .account-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.account-role { display: block; font-size: 12px; line-height: 16px; color: var(--text-subtlest); text-transform: capitalize; }
 .account form { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .auth-card, .auth-error { animation: none; } }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

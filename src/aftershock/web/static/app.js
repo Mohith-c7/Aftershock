@@ -68,11 +68,13 @@
   }
 
   // ---- triage ---------------------------------------------------------------------------------
-  function post(url, status) {
+  function post(url, status, extra) {
+    var body = "status=" + encodeURIComponent(status);
+    Object.keys(extra || {}).forEach(function (k) { body += "&" + k + "=" + encodeURIComponent(extra[k]); });
     return fetch(url, {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
-      body: "status=" + encodeURIComponent(status),
+      body: body,
     }).then(function (r) {
       if (r.status === 401) {   // the session ended: sign in again, then come back here
         location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
@@ -84,6 +86,8 @@
       });
     });
   }
+
+  var canTriage = document.body.dataset.canTriage === "yes";
 
   function rowFor(id) { return $('tr[data-finding="' + id + '"]'); }
 
@@ -183,7 +187,8 @@
       var to = form.querySelector('input[name="status"]').value;
       btn.setAttribute("aria-busy", "true");
       post(form.action, to).then(function (data) {
-        sessionStorage.setItem("aftershock-flag", JSON.stringify({ rule: form.action, to: to, from: data.previous }));
+        sessionStorage.setItem("aftershock-flag", JSON.stringify({ rule: form.action, to: to, change: data.change,
+                                                                   undo: data.undo || null }));
         location.reload();
       }).catch(function (err) {
         btn.removeAttribute("aria-busy");
@@ -204,12 +209,25 @@
              actions: pending.from ? [{ label: "Undo", run: undo }] : [] });
     }
     if (pending && pending.rule) {
-      flag({
-        title: pending.to === "rejected" ? (pending.from === "review" ? "Rule rejected" : "Rule retired")
-                                         : (pending.from === "review" ? "Rule accepted" : "Rule re-enabled"),
-        text: pending.to === "rejected" ? "Scans and the rule pack don't use it." : "Scans and the rule pack now use it.",
-        actions: pending.from ? [{ label: "Undo", run: function () {
-          post(pending.rule, pending.from).then(function () { location.reload(); });
+      // The server says what happened and how to undo it (undoing a restore re-activates the
+      // version that was active before, which may be another rule).
+      var RULE_FLAG = {
+        accepted: ["Rule accepted", "Scans and the rule pack now use it."],
+        "re-enabled": ["Rule re-enabled", "Scans and the rule pack now use it."],
+        restored: ["Version restored", "Scans and the rule pack use this version again."],
+        retired: ["Rule retired", "Scans and the rule pack don't use it."],
+        rejected: ["Rule rejected", "Scans and the rule pack don't use it."],
+        review: ["Rule back in review", "Scans and the rule pack don't use it until it is accepted."],
+      };
+      var shown = RULE_FLAG[pending.change];
+      var undoStep = pending.undo;
+      if (shown) flag({
+        title: shown[0], text: shown[1],
+        actions: undoStep && /^\d+$/.test(String(undoStep.rule)) ? [{ label: "Undo", run: function () {
+          post("/rules/" + undoStep.rule + "/status", undoStep.status,
+               /^\d+$/.test(String(undoStep.reactivate)) ? { reactivate: undoStep.reactivate } : null)
+            .then(function () { location.reload(); })
+            .catch(function (err) { flag({ error: true, title: "Couldn't undo", text: err.message }); });
         } }] : [],
       });
     }
@@ -267,6 +285,7 @@
       case "k": case "ArrowUp": if (rows().length) { e.preventDefault(); move(-1); } break;
       case "Enter": if (selected && selected.dataset.href) { e.preventDefault(); location.href = selected.dataset.href; } break;
       case "c": case "d": {
+        if (!canTriage) break;   // a viewer: the server would refuse it anyway
         var target = selected || $("[data-detail]");
         if (!target) break;
         var status = e.key === "c" ? "confirmed" : "dismissed";
@@ -276,7 +295,7 @@
         triage(target.dataset.finding, status, btn);
         break;
       }
-      case "u": if (lastChange) { e.preventDefault(); undo(); } break;
+      case "u": if (canTriage && lastChange) { e.preventDefault(); undo(); } break;
     }
   });
   $$("[data-open-shortcuts]").forEach(function (b) {

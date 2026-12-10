@@ -351,7 +351,8 @@ def test_triage_returns_json_with_counts_for_the_script(client: TestClient, db: 
 def test_rule_status_json_and_errors(client: TestClient, db: dict):
     rid = db["rule_id"]
     r = client.post(f"/rules/{rid}/status", data={"status": "rejected"}, headers={"Accept": "application/json"})
-    assert r.json() == {"id": rid, "status": "rejected", "previous": "validated"}
+    assert r.json() == {"id": rid, "status": "rejected", "previous": "validated", "change": "retired",
+                        "undo": {"rule": rid, "status": "validated"}}
 
 
 def test_scripts_are_served_and_csp_allows_them(client: TestClient):
@@ -404,7 +405,8 @@ def test_review_rule_page_and_accept(tmp_path):
     assert "Needs review" in c.get("/rules?status=review").text
     assert "1 to review" in c.get("/").text
     r = c.post(f"/rules/{rid}/status", data={"status": "validated"}, headers={"Accept": "application/json"})
-    assert r.json() == {"id": rid, "status": "validated", "previous": "review"}
+    assert r.json() == {"id": rid, "status": "validated", "previous": "review", "change": "accepted",
+                        "undo": {"rule": rid, "status": "review"}}
     assert "Retire this rule" in c.get(f"/rules/{rid}").text
     undo = c.post(f"/rules/{rid}/status", data={"status": "review"}, headers={"Accept": "application/json"})
     assert undo.json()["status"] == "review" and "Accept rule" in c.get(f"/rules/{rid}").text

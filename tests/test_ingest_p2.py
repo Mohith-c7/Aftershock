@@ -53,8 +53,9 @@ def test_commit_url_accepted(url):
     f"https://github.com/o/r/commit/{SHA}.evil",
     "https://github.com/o/r/pull/12",
     f"https://github.com/o/r/compare/{SHA[:7]}...{SHA[7:14]}",
-    f"https://gitlab.com/o/r/-/commit/{SHA}",
-    f"https://bitbucket.org/o/r/commits/{SHA}",
+    f"https://gitlab.gnome.org/o/r/-/commit/{SHA}",  # self-hosted forges are not fetched
+    f"https://gitlab.com.evil.example/o/r/-/commit/{SHA}",
+    f"https://bitbucket.org.evil.example/o/r/commits/{SHA}",
 ])
 def test_commit_url_rejected(url):
     assert parse_commit_url(url) is None
@@ -64,14 +65,14 @@ def test_commit_url_rejected(url):
 def test_ignored_fix_like_refs_are_logged(caplog):
     urls = [
         f"https://github.com/o/r/compare/{SHA[:7]}...{SHA[7:14]}",
-        f"https://gitlab.com/o/r/-/commit/{SHA}",
-        f"https://bitbucket.org/o/r/commits/{SHA}",
+        f"https://gitlab.gnome.org/o/r/-/commit/{SHA}",
+        f"https://git.example.org/o/r/commits/{SHA}",
         "https://example.com/advisory",  # not fix-like: not logged
     ]
     with caplog.at_level(logging.DEBUG, logger="aftershock"):
         assert commits_from_urls(urls, "osv") == []
     logged = caplog.text
-    assert "compare" in logged and "gitlab.com" in logged and "bitbucket.org" in logged
+    assert "compare" in logged and "gitlab.gnome.org" in logged and "git.example.org" in logged
     assert "example.com/advisory" not in logged
 
 
@@ -83,15 +84,15 @@ def test_nvd_uses_the_same_extraction():
     assert nvd.commits_from_cve(cve) == [FixCommit("o", "r", SHA, "nvd")]
 
 
-def test_osv_non_github_git_range_is_dropped_and_logged(caplog):
+def test_osv_unsupported_git_range_is_dropped_and_logged(caplog):
     rec = {"id": "OSV-1", "affected": [{"ranges": [
-        {"type": "GIT", "repo": "https://gitlab.com/x/y", "events": [{"fixed": SHA}]},
+        {"type": "GIT", "repo": "https://gitlab.gnome.org/x/y", "events": [{"fixed": SHA}]},
         {"type": "GIT", "repo": "https://notgithub.com/x/y", "events": [{"fixed": SHA}]},
         {"type": "GIT", "repo": "https://github.com.evil.example/x/y", "events": [{"fixed": SHA}]},
     ]}]}
     with caplog.at_level(logging.DEBUG, logger="aftershock"):
         assert osv.extract_fix_commits(rec) == []
-    assert "gitlab.com/x/y" in caplog.text and "notgithub.com" in caplog.text
+    assert "gitlab.gnome.org/x/y" in caplog.text and "notgithub.com" in caplog.text
 
 
 def test_osv_git_range_repo_shapes():

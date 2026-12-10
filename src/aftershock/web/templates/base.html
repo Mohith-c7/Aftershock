@@ -9,7 +9,7 @@
 <script src="/static/theme.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
-<body>
+<body data-can-triage="{{ 'yes' if request is defined and can(request, 'triager') else 'no' }}">
 {% from "_macros.html" import icon %}
 <a class="skip" href="#content">Skip to content</a>
 <div class="app">
@@ -33,7 +33,8 @@
       {%- if who %}
       <div class="account">
         <span class="avatar" aria-hidden="true">{{ who[:1]|upper }}</span>
-        <span class="account-name" title="Signed in as {{ who }}"><span class="visually-hidden">Signed in as </span>{{ who }}</span>
+        {%- set role = request.state.role if request.state.role is defined else none %}
+        <span class="account-name" title="Signed in as {{ who }} ({{ role }})"><span class="visually-hidden">Signed in as </span>{{ who }}<span class="account-role">{{ role }}</span></span>
         <form method="post" action="/logout"><button type="submit" class="btn btn-icon btn-sm" aria-label="Sign out" title="Sign out">{{ icon("logout") }}</button></form>
       </div>
       {%- endif %}

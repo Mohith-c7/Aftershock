@@ -122,7 +122,8 @@ def breadth_check(rule: Rule, commit: FixCommit, settings: Settings) -> None:
     try:
         doc = yaml.safe_load(rule.yaml) or {}
         langs = [str(x) for r in doc.get("rules") or [] for x in (r.get("languages") or [])] or [rule.language]
-        root = checkout_for_breadth(commit.owner, commit.repo, commit.sha, settings.cache_dir, langs)
+        root = checkout_for_breadth(commit.owner, commit.repo, commit.sha, settings.cache_dir, langs,
+                                    host=commit.host)
         matches = run_semgrep(rule.yaml, [root], timeout=900, exclude=[".git"])
     except RepoTooLarge as e:
         log.info("breadth check skipped for %s: %s", rule.rule_id, e)

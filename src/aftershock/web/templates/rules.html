@@ -1,17 +1,17 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, rule_status, advisory_link, empty, ago %}
+{% from "_macros.html" import icon, rule_status, advisory_link, empty, ago, pager %}
 {% block title %}Rules{% endblock %}
 {% block content %}
 <header class="page-head">
   <h1>Rules{% if advisory %} <span class="subtle" style="font-weight: 400;">for {{ advisory }}</span>{% endif %}</h1>
   <a class="btn" href="/export/rules.yaml" download>{{ icon("download") }}Rule pack</a>
 </header>
-{% set labels = {"validated": "Active", "review": "Needs review", "rejected": "Retired or failed", "draft": "Draft"} %}
+{% set labels = {"validated": "Active", "review": "Needs review", "rejected": "Retired or failed", "draft": "Draft", "superseded": "Superseded"} %}
 <section>
   <div class="toolbar">
     <nav class="tabs" aria-label="Status">
       <a class="tab" href="/rules{% if advisory %}?advisory={{ advisory|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge">{{ total }}</span></a>
-      {% for s in statuses %}
+      {% for s in statuses if s != "draft" or counts[s] %}
       <a class="tab" href="/rules?status={{ s }}{% if advisory %}&amp;advisory={{ advisory|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>{{ labels[s] }} <span class="badge {{ 'badge-warn' if s == 'review' and counts[s] }}">{{ counts[s] }}</span></a>
       {% endfor %}
     </nav>
@@ -44,6 +44,7 @@
     </tbody>
   </table>
   </div>
+  <div class="table-foot" style="margin-top: 12px;"><span></span>{{ pager("/rules", query, page_no, pages, rules|length, matching, page_size) }}</div>
   {% else %}
   {{ empty("No rules" ~ (" here" if status else " yet"), "Generate a rule from an advisory's fix, or validate one you wrote.", "aftershock hunt GHSA-xxxx-xxxx-xxxx") }}
   {% endif %}

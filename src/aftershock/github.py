@@ -1,7 +1,8 @@
-"""GitHub: download a fix commit's .patch and the before/after content of each changed file.
+"""Download a fix commit's .patch and the before/after content of each changed file.
 
-Uses github.com/.../commit/{sha}.patch and raw.githubusercontent.com (no API quota). The REST API
-is only used as a fallback, and only when a token is given. Everything is cached on disk.
+GitHub: github.com/.../commit/{sha}.patch and raw.githubusercontent.com (no API quota); the REST
+API is only a fallback, and only when a token is given. GitLab (gitlab.com) and Bitbucket
+(bitbucket.org): their public endpoints, never with a token. Everything is cached on disk.
 """
 
 from __future__ import annotations
@@ -16,13 +17,20 @@ from urllib.parse import quote
 import httpx
 
 from aftershock.config import language_for
-from aftershock.models import CommitDiff, FileChange, FixCommit
+from aftershock.models import FORGE_HOSTS, CommitDiff, FileChange, FixCommit
 from aftershock.sources import client_scope, get
 
 PATCH_URL = "https://github.com/{owner}/{repo}/commit/{sha}.patch"
 RAW_URL = "https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
 API_COMMIT_URL = "https://api.github.com/repos/{owner}/{repo}/commits/{sha}"
 API_CONTENTS_URL = "https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+# GitLab's raw URL does not accept "sha~1", its files API does. {project} is "group/name", URL-encoded.
+GITLAB_PATCH_URL = "https://gitlab.com/{owner}/{repo}/-/commit/{sha}.patch"
+GITLAB_FILE_URL = "https://gitlab.com/api/v4/projects/{project}/repository/files/{path}/raw"
+# Bitbucket's website endpoints, not api.bitbucket.org: the API allows anonymous clients only about
+# 60 requests an hour, which one advisory's files can use up.
+BITBUCKET_PATCH_URL = "https://bitbucket.org/{owner}/{repo}/commits/{sha}/raw"
+BITBUCKET_FILE_URL = "https://bitbucket.org/{owner}/{repo}/raw/{ref}/{path}"
 
 log = logging.getLogger(__name__)
 
@@ -247,14 +255,46 @@ def _auth_headers(token: str, accept: str) -> dict[str, str]:
 
 
 _NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+MAX_GITLAB_DEPTH = 6  # group/subgroup/... levels in a GitLab namespace
 
 
-def _check_repo(owner: str, repo: str) -> None:
+def _check_repo(owner: str, repo: str, host: str = "github.com") -> None:
     """Owner/repo come from advisory data (attacker-influenced). They are put into URLs that may
-    carry the GitHub token, so allow only real GitHub names: no '/', no '.' / '..', no '%'."""
-    for part in (owner, repo):
+    carry the GitHub token, so allow only real names: no '/', no '.' / '..', no '%'. A GitLab
+    namespace may be a nested group path ("group/subgroup"), each part checked the same way."""
+    if host not in FORGE_HOSTS:
+        raise ValueError(f"unsupported code host: {host!r}")
+    owners = owner.split("/") if host == "gitlab.com" and owner else [owner]
+    if len(owners) > MAX_GITLAB_DEPTH:
+        raise ValueError(f"GitLab namespace nested too deeply: {owner!r}")
+    for part in (*owners, repo):
         if not _NAME.match(part or "") or set(part) == {"."}:
-            raise ValueError(f"not a GitHub owner/repo name: {part!r}")
+            raise ValueError(f"not a valid owner/repository name: {part!r}")
+
+
+def _cache_root(cache_dir: Path, host: str) -> Path:
+    """GitHub keeps its original cache layout; other hosts get their own directory."""
+    return Path(cache_dir) / "github" if host == "github.com" else Path(cache_dir) / "forges" / host
+
+
+def _owner_key(owner: str) -> str:
+    # "~" cannot occur in a name, so "a/b" + "c" and "a" + "b/c" never share a cache path.
+    return owner.replace("/", "~")
+
+
+def _left_host(resp: httpx.Response, host: str) -> bool:
+    """True if redirects took the request away from the code host (or its API)."""
+    final = (resp.url.host or "").lower()
+    return final not in (host, f"api.{host}", f"www.{host}")
+
+
+def _file_url(host: str, owner: str, repo: str, ref: str, path: str) -> tuple[str, dict]:
+    """URL (and query parameters) of `path` at `ref` on a non-GitHub host."""
+    if host == "gitlab.com":
+        project = quote(f"{owner}/{repo}", safe="")
+        return GITLAB_FILE_URL.format(project=project, path=quote(path, safe="")), {"ref": ref}
+    return BITBUCKET_FILE_URL.format(owner=owner, repo=repo, ref=quote(ref, safe="~"),
+                                     path=quote(path, safe="/")), {}
 
 
 def fetch_file(
@@ -265,29 +305,39 @@ def fetch_file(
     cache_dir: Path,
     client: httpx.Client | None = None,
     token: str | None = None,
+    host: str = "github.com",
 ) -> str | None:
-    """Content of `path` at `ref` (e.g. a sha or 'sha~1'), or None if it does not exist there."""
-    _check_repo(owner, repo)
-    rel = _safe_rel(owner, repo, ref, path)
-    hit = Path(cache_dir) / "github" / "raw" / rel
-    miss = Path(cache_dir) / "github" / "missing" / rel
+    """Content of `path` at `ref` (e.g. a sha or 'sha~1'), or None if it does not exist there.
+    `token` is a GitHub token and is only ever sent to api.github.com."""
+    _check_repo(owner, repo, host)
+    rel = _safe_rel(_owner_key(owner), repo, ref, path)
+    hit = _cache_root(cache_dir, host) / "raw" / rel
+    miss = _cache_root(cache_dir, host) / "missing" / rel
     if hit.exists():
         return hit.read_bytes().decode("utf-8", errors="replace")
     if miss.exists():
         return None
     with client_scope(client) as c:
-        resp = get(c, RAW_URL.format(owner=owner, repo=repo, ref=ref, path=quote(path, safe="/")))
-        if resp.status_code not in (200, 404) and token:
-            url = API_CONTENTS_URL.format(owner=owner, repo=repo, path=quote(path, safe="/"))
-            resp = get(
-                c, url, params={"ref": ref},
-                headers=_auth_headers(token, "application/vnd.github.raw+json"),
-            )
+        if host != "github.com":
+            url, params = _file_url(host, owner, repo, ref, path)
+            resp = get(c, url, params=params)
+        else:
+            resp = get(c, RAW_URL.format(owner=owner, repo=repo, ref=ref, path=quote(path, safe="/")))
+            if resp.status_code not in (200, 404) and token:
+                url = API_CONTENTS_URL.format(owner=owner, repo=repo, path=quote(path, safe="/"))
+                resp = get(
+                    c, url, params={"ref": ref},
+                    headers=_auth_headers(token, "application/vnd.github.raw+json"),
+                )
     if resp.status_code == 404:
         miss.parent.mkdir(parents=True, exist_ok=True)
         miss.touch()
         return None
     resp.raise_for_status()
+    if host != "github.com" and (_left_host(resp, host) or "text/html" in resp.headers.get("content-type", "")):
+        # e.g. a private repository answered with a redirect to a sign-in page: never take (or
+        # cache) a web page for source code
+        raise ValueError(f"{host} did not return the file {path!r} at {ref} (sign-in page or redirect)")
     _check_size(resp, MAX_FILE_BYTES, f"{owner}/{repo}@{ref}:{path}")
     hit.parent.mkdir(parents=True, exist_ok=True)
     hit.write_bytes(resp.content)
@@ -297,22 +347,33 @@ def fetch_file(
 def fetch_patch(
     commit: FixCommit, cache_dir: Path, client: httpx.Client | None = None, token: str | None = None
 ) -> str:
-    """The commit's format-patch text (cached at cache_dir/github/{owner}__{repo}__{sha}.patch)."""
-    _check_repo(commit.owner, commit.repo)
-    path = Path(cache_dir) / "github" / _safe_rel(f"{commit.owner}__{commit.repo}__{commit.sha}.patch")
+    """The commit's format-patch text (cached at cache_dir/github/{owner}__{repo}__{sha}.patch, or
+    under cache_dir/forges/{host}/ for GitLab and Bitbucket)."""
+    host = commit.host
+    _check_repo(commit.owner, commit.repo, host)
+    if not re.fullmatch(r"[0-9a-f]{7,40}", commit.sha):
+        raise ValueError(f"not a commit id: {commit.sha!r}")
+    if host == "github.com":
+        path = Path(cache_dir) / "github" / _safe_rel(f"{commit.owner}__{commit.repo}__{commit.sha}.patch")
+        url = PATCH_URL.format(owner=commit.owner, repo=commit.repo, sha=commit.sha)
+    else:
+        path = _cache_root(cache_dir, host) / "patch" / _safe_rel(_owner_key(commit.owner), commit.repo,
+                                                                  f"{commit.sha}.patch")
+        template = GITLAB_PATCH_URL if host == "gitlab.com" else BITBUCKET_PATCH_URL
+        url = template.format(owner=commit.owner, repo=commit.repo, sha=commit.sha)
     if path.exists():
         return path.read_bytes().decode("utf-8", errors="replace")
     with client_scope(client) as c:
-        resp = get(c, PATCH_URL.format(owner=commit.owner, repo=commit.repo, sha=commit.sha))
+        resp = get(c, url)
         ok = resp.status_code == 200 and resp.content.startswith(b"From ")
-        if not ok and token:
-            url = API_COMMIT_URL.format(owner=commit.owner, repo=commit.repo, sha=commit.sha)
-            resp = get(c, url, headers=_auth_headers(token, "application/vnd.github.patch"))
+        if not ok and token and host == "github.com":
+            api = API_COMMIT_URL.format(owner=commit.owner, repo=commit.repo, sha=commit.sha)
+            resp = get(c, api, headers=_auth_headers(token, "application/vnd.github.patch"))
             ok = resp.status_code == 200
     if not ok:
         resp.raise_for_status()
-        raise ValueError(f"{commit.url}.patch did not return a patch")
-    _check_size(resp, MAX_PATCH_BYTES, f"{commit.url}.patch")
+        raise ValueError(f"{url} did not return a patch")
+    _check_size(resp, MAX_PATCH_BYTES, f"the patch of {commit.url}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(resp.content)
     return resp.content.decode("utf-8", errors="replace")
@@ -334,12 +395,13 @@ def fetch_commit_diff(
                             commit.url, MAX_FILES)
                 break
             args = (commit.owner, commit.repo)
+            gh_token = token if commit.host == "github.com" else None
             try:
                 before = None if meta.added else fetch_file(
-                    *args, f"{commit.sha}~1", meta.old_path, cache_dir, c, token
+                    *args, f"{commit.sha}~1", meta.old_path, cache_dir, c, gh_token, commit.host
                 )
                 after = None if meta.deleted else fetch_file(
-                    *args, commit.sha, meta.path, cache_dir, c, token
+                    *args, commit.sha, meta.path, cache_dir, c, gh_token, commit.host
                 )
             except TooLarge as e:
                 log.warning("skipping %s: %s", meta.path, e)

@@ -106,25 +106,34 @@ def _valid_ref(ref: str) -> bool:
     return bool(_REF.match(ref)) and ".." not in ref and "//" not in ref and not ref.endswith((".", "/", ".lock"))
 
 
-def checkout_for_breadth(owner: str, repo: str, sha: str, cache_dir: Path, languages: list[str]) -> Path:
+def checkout_for_breadth(owner: str, repo: str, sha: str, cache_dir: Path, languages: list[str],
+                         host: str = "github.com") -> Path:
     """Working tree of owner/repo at `sha` (a commit, or a tag / branch) with only the source
-    files of `languages` checked out.
+    files of `languages` checked out. `host` is github.com, gitlab.com or bitbucket.org.
 
     One checkout per repository is reused for every commit and rule (depth-1 fetch of the commit,
     sparse checkout of matching files), instead of a full clone per commit. Raises RepoTooLarge
     before checking anything out when the repository has more source files than a breadth check
     can reasonably scan, and ValueError for git problems.
     """
-    if not _SLUG.match(f"{owner}/{repo}") or owner.startswith(".") or not _valid_ref(sha):
-        raise ValueError(f"invalid repository or commit: {owner}/{repo}@{sha}")
+    from .github import _check_repo
+
+    if host == "github.com" and (not _SLUG.match(f"{owner}/{repo}") or owner.startswith(".")):
+        raise ValueError(f"invalid repository: {owner}/{repo}")
+    _check_repo(owner, repo, host)  # also rejects unknown hosts and bad GitLab group paths
+    if not _valid_ref(sha):
+        raise ValueError(f"invalid commit: {sha}")
     exts = _extensions(languages)
     if not exts:
         raise ValueError(f"no file types known for {languages}")
-    dest = cache_dir / "breadth" / f"{owner}__{repo}"
+    if host == "github.com":
+        dest = cache_dir / "breadth" / f"{owner}__{repo}"
+    else:  # "~" never occurs in a name: "a/b" + "c" and "a" + "b/c" get different directories
+        dest = cache_dir / "breadth" / host / f"{owner.replace('/', '~')}__{repo}"
     if not (dest / ".git").exists():
         dest.mkdir(parents=True, exist_ok=True)
         _git("init", "--quiet", str(dest))
-        _git("-C", str(dest), "remote", "add", "origin", f"https://github.com/{owner}/{repo}.git")
+        _git("-C", str(dest), "remote", "add", "origin", f"https://{host}/{owner}/{repo}.git")
     _git("-C", str(dest), "fetch", "--depth", "1", "--quiet", "origin", "--", sha)
     # Size guard from the tree listing alone (no file contents needed yet).
     count = size = 0
@@ -218,7 +227,7 @@ def scan_path(root: Path, label: str, rules: list[Rule], store: Store | None = N
     Directories in `exclude` (e.g. Aftershock's own data dir, which holds vulnerable pre-fix files)
     are never scanned. With `baseline` (a commit SHA, see merge_base) only findings that are not
     already present at that commit are returned: what a pull request or branch introduces."""
-    rules = latest_rules([r for r in rules if r.id is not None and r.yaml])
+    rules = latest_rules([r for r in rules if r.id is not None and r.yaml and r.superseded_by is None])
     if not rules:
         return []
     by_id = {r.id: r for r in rules}

@@ -1,4 +1,4 @@
-"""NVD 2.0 fallback: GitHub fix commits and CWE ids for a CVE.
+"""NVD 2.0 fallback: fix commits (GitHub, GitLab, Bitbucket) and CWE ids for a CVE.
 
 Without an API key NVD allows 5 requests / 30 s; set NVD_API_KEY to raise that.
 """
@@ -28,7 +28,7 @@ def fetch_cve(cve_id: str, client: httpx.Client | None = None) -> dict | None:
 
 
 def commits_from_cve(cve: dict) -> list[FixCommit]:
-    """GitHub commit URLs among a CVE's references (the 'Patch' tag is too noisy to rely on)."""
+    """Commit URLs among a CVE's references (the 'Patch' tag is too noisy to rely on)."""
     return commits_from_urls([r.get("url", "") for r in cve.get("references") or []], "nvd")
 
 
@@ -44,7 +44,7 @@ def cwes_from_cve(cve: dict) -> list[str]:
 
 
 def fix_commits_for_cve(cve_id: str, client: httpx.Client | None = None) -> list[FixCommit]:
-    """GitHub fix commits that NVD lists for a CVE (source='nvd')."""
+    """Fix commits that NVD lists for a CVE (source='nvd')."""
     cve = fetch_cve(cve_id, client)
     return commits_from_cve(cve) if cve else []
 

@@ -181,15 +181,27 @@ or scripts from the network), follows your light / dark setting, and works down 
 **Sharing it with a team.** Create accounts, then serve on a network address:
 ```bash
 aftershock user add alice            # asks for a password (15+ characters; a few words work well)
+aftershock user add bob --role triager
 aftershock serve --host 0.0.0.0      # now everyone signs in; triage records who changed what
+aftershock user role bob viewer      # applies to bob's open sessions at once
 aftershock user passwd alice         # new password, signs alice out everywhere
 aftershock user remove alice
 ```
+Each account has a role, and the dashboard checks it on every change:
+
+| Role | Can |
+|---|---|
+| `viewer` | read everything, download the rule pack and SARIF report |
+| `triager` | also confirm, dismiss and reopen findings |
+| `admin` | also accept, retire and restore rules (what scans and CI enforce) |
+
+The first account is an admin; later ones are viewers unless you pass `--role`. Accounts made
+before roles existed stay admins. Accounts and roles are managed with the CLI only, so no
+dashboard account can create accounts or raise its own role.
 Without accounts `serve` refuses a network address. Put the dashboard behind an https reverse proxy
 before using it beyond a trusted network: over plain http passwords travel unencrypted. If the
 proxy runs on another machine, pass its address with `--trust-proxy 10.0.0.5` so the dashboard
-sees real client addresses and marks the cookie `Secure`. Every account can triage findings and
-accept or retire rules (there are no roles), so give accounts only to people you trust with that.
+sees real client addresses and marks the cookie `Secure`.
 
 How sign-in is protected (following the OWASP authentication, session and password-storage cheat
 sheets and NIST SP 800-63B rev 4):
@@ -218,7 +230,7 @@ aftershock noise-check        # rules vs 12 clean, popular projects; ones that f
 ```
 
 ## Commands
-`doctor` · `ingest` · `hunt` · `discover` · `review-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve` · `user`
+`doctor` · `ingest` · `hunt` · `discover` · `review-rule` · `replace-rule` · `noise-check` · `add-rule` · `rules` · `show-rule` · `scan` · `findings` · `triage` · `export` · `watch` · `bench` · `serve` · `user`
 — see `aftershock <command> --help`.
 
 Exit codes: `0` success · `1` an error (network, a scan target that could not be fetched or
@@ -233,6 +245,20 @@ the watcher and the rule pack ignore it until you accept it (`aftershock review-
 or `reject`, or the buttons on its dashboard page). `hunt` and `bench` print tokens used and an
 estimated cost (first-party API prices; override with `AFTERSHOCK_PRICE_PER_MTOK`).
 
+**Rule versions.** Hunting an advisory again, or adding a rule with the same id, creates a new
+version. Once it is active it replaces the older one, which is kept as **Superseded** with a link
+to its replacement, so at most one version of a rule is ever in use. To go back, restore an older
+version (`aftershock review-rule <id> accept`, or *Restore this version* on its dashboard page).
+Retiring the active version leaves no version of that rule in use (there is no silent fallback
+to an older, possibly weaker one); restore an older version if you want it back.
+If a regenerated rule got a different id, link the two yourself:
+`aftershock replace-rule <old id> --with <new id>`. The rule page lists every version.
+
+**Where fixes come from.** Fix commits on GitHub, GitLab (gitlab.com, including nested groups)
+and Bitbucket (bitbucket.org) are used, from OSV and from NVD. Self-hosted forges are not fetched:
+the hosts are fixed, so advisory data cannot point Aftershock at another server. Your GitHub
+token is only ever sent to GitHub.
+
 Local scan targets are labelled `folder-name#hash` rather than by absolute path, so SARIF files
 you share don't contain your home directory.
 
@@ -246,7 +272,7 @@ from their page. Once an account exists it asks for a sign-in (see *Sharing it w
 ```
 src/aftershock/
   sources/osv.py, sources/nvd.py   advisories + fix commits (merged across aliases)
-  github.py                        fix commit → before/after files (no API quota needed)
+  github.py                        fix commit → before/after files: GitHub, GitLab, Bitbucket (no API quota needed)
   llm.py                           Claude wrapper (structured JSON, refusal handling)
   generate.py                      draft → validate → repair loop
   semgrep.py, validate.py          Semgrep runner; pre/post/renamed validation

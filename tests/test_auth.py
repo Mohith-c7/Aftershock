@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from aftershock import auth, cli
-from aftershock.db import Store
+from aftershock.db import SCHEMA_VERSION, Store
 from aftershock.models import Finding, Rule, ValidationResult
 from aftershock.web.app import create_app
 
@@ -22,7 +22,7 @@ RULE_YAML = "rules:\n- id: x\n  message: m\n  severity: ERROR\n  languages: [pyt
 def db(tmp_path):
     path = tmp_path / "a.db"
     store = Store(path)
-    store.add_user("alice", auth.hash_password(PW))
+    store.add_user("alice", auth.hash_password(PW), role="admin")
     rid = store.save_rule(Rule("GHSA-a", "x", "python", RULE_YAML, status="validated",
                                validation=ValidationResult(syntax_ok=True, matches_before=1, matches_after=0,
                                                            matches_mutant=1)))
@@ -278,11 +278,12 @@ def test_upgrade_from_v4_keeps_data(tmp_path):
     conn = sqlite3.connect(path)  # roll back to a v4-shaped database
     conn.executescript("DROP TABLE users; DROP TABLE sessions; ALTER TABLE findings DROP COLUMN triaged_by;"
                        "ALTER TABLE findings DROP COLUMN triaged_at; ALTER TABLE rules DROP COLUMN reviewed_by;"
-                       "ALTER TABLE rules DROP COLUMN reviewed_at; PRAGMA user_version = 4;")
+                       "ALTER TABLE rules DROP COLUMN reviewed_at; ALTER TABLE rules DROP COLUMN superseded_by;"
+                       "PRAGMA user_version = 4;")
     conn.close()
     store = Store(path)
     assert store.count_users() == 0
-    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     cols = {r["name"] for r in store.conn.execute("PRAGMA table_info(findings)")}
     assert {"triaged_by", "triaged_at"} <= cols
     store.close()

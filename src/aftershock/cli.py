@@ -110,7 +110,8 @@ def discover(what: str = typer.Argument(..., help="Advisory id (GHSA-..., CVE-..
             typer.secho(f"{vuln_id}: no advisory with a package found", fg="red")
             raise typer.Exit(1)
         package, ecosystem = adv.package, ecosystem or adv.ecosystem
-        exclude = {f"{c.owner}/{c.repo}" for c in adv.fix_commits}  # the vulnerable project itself
+        # the vulnerable project itself (discover lists GitHub projects only)
+        exclude = {f"{c.owner}/{c.repo}" for c in adv.fix_commits if c.host == "github.com"}
         label = f"dependents of {package} ({ecosystem}), from {adv.id}"
     else:
         if not ecosystem:
@@ -191,10 +192,12 @@ def _token_line(llm) -> str:
 
 
 def _print_rule(r: Rule) -> None:
-    color = {"validated": "green", "review": "yellow"}.get(r.status, "red")
+    color = {"validated": "green", "review": "yellow", "superseded": "white"}.get(r.state, "red")
     v = r.validation
     stats = f"pre={v.matches_before} post={v.matches_after} mutant={v.matches_mutant}" if v else ""
-    typer.secho(f"[{r.status}] rule #{r.id} {r.rule_id} ({r.language}) rounds={r.rounds} {stats}", fg=color)
+    typer.secho(f"[{r.state}] rule #{r.id} {r.rule_id} ({r.language}) rounds={r.rounds} {stats}", fg=color)
+    if r.superseded_by is not None:
+        typer.echo(f"    replaced by rule #{r.superseded_by}; restore it with `aftershock review-rule {r.id} accept`")
     if r.commit_url:
         typer.echo(f"    validated against {r.commit_url}")
     if v and not v.passed:
@@ -243,8 +246,9 @@ def _commit_choice(adv, commit: str | None) -> list:
         return parsed
     if adv.fix_commits and re.fullmatch(r"[0-9a-f]{7,40}", wanted):
         c = adv.fix_commits[0]
-        return [FixCommit(c.owner, c.repo, wanted, "manual")]
-    raise typer.BadParameter(f"{commit} is not a fix commit of {adv.id} (give a SHA or GitHub commit URL)")
+        return [FixCommit(c.owner, c.repo, wanted, "manual", c.host)]
+    raise typer.BadParameter(f"{commit} is not a fix commit of {adv.id} "
+                             "(give a SHA, or a GitHub / GitLab / Bitbucket commit URL)")
 
 
 @app.command("add-rule")
@@ -310,10 +314,12 @@ def add_rule(rule_file: Path = typer.Argument(..., exists=True, dir_okay=False, 
 
 
 @app.command()
-def rules(status: RuleStatus = typer.Option(None, help="Only rules with this status")) -> None:
+def rules(status: RuleStatus = typer.Option(None, help="Only rules with this status (superseded: "
+                                                     "older versions a newer rule replaced)")) -> None:
     """List generated rules."""
-    for r in _store().list_rules(status=status.value if status else None):
-        _print_rule(r)
+    for r in _store().list_rules():
+        if status is None or r.state == status.value:
+            _print_rule(r)
 
 
 @app.command("show-rule")
@@ -396,7 +402,7 @@ def scan_cmd(targets: list[str] = typer.Argument(None, help="Local dirs/files, o
         raise typer.Exit(1)
     store = _store()
     keep = (diff_base is None) if save is None else save
-    rules_ = store.list_rules(status="validated", advisory_id=advisory)
+    rules_ = store.active_rules(advisory_id=advisory)
     if not rules_:
         typer.secho("No validated rules yet - generate one with `aftershock hunt <advisory>` or add your "
                     "own with `aftershock add-rule <rule.yaml> --advisory <id>`.", fg="yellow")
@@ -427,6 +433,7 @@ class RuleStatus(str, Enum):
     review = "review"
     draft = "draft"
     rejected = "rejected"
+    superseded = "superseded"
 
 
 @app.command()
@@ -628,7 +635,7 @@ def noise_check_cmd(corpus: Path = typer.Option(None, exists=True, dir_okay=Fals
 
     settings, store = get_settings(), _store()
     statuses = ("validated", "review") if include_review else ("validated",)
-    rules_ = [r for r in store.list_rules(advisory_id=advisory) if r.status in statuses]
+    rules_ = [r for r in store.list_rules(advisory_id=advisory) if r.status in statuses and r.superseded_by is None]
     if not rules_:
         typer.secho("No rules to check.", fg="yellow")
         raise typer.Exit(1)
@@ -678,7 +685,10 @@ class ReviewDecision(str, Enum):
 def review_rule(rule_db_id: int = typer.Argument(..., help="Rule number (see `aftershock rules`)"),
                 decision: ReviewDecision = typer.Argument(..., help="accept: use it in scans and the "
                                                                     "rule pack; reject: retire it")) -> None:
-    """Accept or reject a rule (e.g. one the breadth check flagged as possibly too broad)."""
+    """Accept or reject a rule (e.g. one the breadth check flagged as possibly too broad).
+
+    Accepting an older, replaced version restores it: it becomes the active version again and the
+    version that replaced it is marked superseded."""
     store = _store()
     rule = store.get_rule(rule_db_id)
     if rule is None:
@@ -695,6 +705,21 @@ def review_rule(rule_db_id: int = typer.Argument(..., help="Rule number (see `af
 
         _write_rule_file(rule, get_settings().rules_dir)
     _print_rule(rule)
+
+
+@app.command("replace-rule")
+def replace_rule(old: int = typer.Argument(..., help="Rule number of the version to retire"),
+                 new: int = typer.Option(..., "--with", help="Rule number of the active rule that replaces it")) -> None:
+    """Record that one rule replaces another for the same advisory, e.g. a regenerated rule that got a
+    different rule id. Versions with the same rule id are linked automatically. Undo it by restoring
+    the old version: `aftershock review-rule OLD accept`."""
+    store = _store()
+    try:
+        store.replace_rule(old, new)
+    except ValueError as e:
+        typer.secho(str(e), fg="red")
+        raise typer.Exit(1) from None
+    typer.secho(f"Rule #{old} is now superseded by #{new}; scans and the rule pack use #{new}.", fg="green")
 
 
 @app.command()
@@ -786,8 +811,20 @@ def _read_new_password(from_stdin: bool, username: str = "") -> str:
         raise typer.Exit(1) from None
 
 
+class Role(str, Enum):
+    viewer = "viewer"
+    triager = "triager"
+    admin = "admin"
+
+
+ROLE_HELP = ("viewer: read and export; triager: also confirm / dismiss findings; admin: also accept, "
+             "retire and restore rules")
+
+
 @user_app.command("add")
 def user_add(name: str,
+             role: Role = typer.Option(None, "--role", help=f"{ROLE_HELP}. Default: admin for the first "
+                                                            "account, viewer for the others"),
              password_stdin: bool = typer.Option(False, "--password-stdin", help="Read the password from stdin (scripts)")) -> None:
     """Create a dashboard account (asks for a password: at least 15 characters; a few words work well)."""
     from .auth import check_username, hash_password
@@ -803,12 +840,15 @@ def user_add(name: str,
                     fg="red")
         raise typer.Exit(1)
     first = store.count_users() == 0
+    chosen = role.value if role else ("admin" if first else "viewer")  # least privilege after the first
     try:
-        store.add_user(name, hash_password(_read_new_password(password_stdin, name)))
+        store.add_user(name, hash_password(_read_new_password(password_stdin, name)), role=chosen)
     except ValueError as e:
         typer.secho(str(e), fg="red")
         raise typer.Exit(1) from None
-    typer.secho(f"Created account {name}.", fg="green")
+    typer.secho(f"Created account {name} ({chosen}).", fg="green")
+    if not role and not first:
+        typer.echo(f"Change the role with `aftershock user role {name} triager` (or admin).")
     if first:
         typer.echo("The dashboard now asks for a sign-in (restart `aftershock serve` if it is running on a network address).")
 
@@ -825,6 +865,22 @@ def user_passwd(name: str,
         raise typer.Exit(1)
     store.set_password(name, hash_password(_read_new_password(password_stdin, name)))
     typer.secho(f"Password changed for {name}; their sessions were signed out.", fg="green")
+
+
+@user_app.command("role")
+def user_role(name: str, role: Role = typer.Argument(..., help=ROLE_HELP)) -> None:
+    """Change an account's role. Open sessions get the new role on their next request."""
+    store = _store()
+    user = store.get_user(name)
+    if user is None:
+        typer.secho(f"No account {name!r}.", fg="red")
+        raise typer.Exit(1)
+    if user["role"] == "admin" and role is not Role.admin and \
+            sum(u["role"] == "admin" for u in store.list_users()) == 1:
+        typer.secho("Note: no admin account will be left; only the CLI can then accept or retire rules.",
+                    fg="yellow")
+    store.set_role(name, role.value)
+    typer.secho(f"{name} is now {role.value}.", fg="green")
 
 
 @user_app.command("remove")
@@ -851,7 +907,7 @@ def user_list() -> None:
         return
     for u in users:
         last = u["last_login_at"] or "never"
-        typer.echo(f"  {u['username']:<24} created {u['created_at']}  last sign-in {last}")
+        typer.echo(f"  {u['username']:<24} {u['role']:<8} created {u['created_at']}  last sign-in {last}")
 
 
 def _check(ok: bool | None, label: str, detail: str = "") -> None:

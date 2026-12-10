@@ -100,7 +100,7 @@ def test_breadth_check_records_matches_in_fixed_repo(tmp_path, monkeypatch):
     (repo / "pkg").mkdir(parents=True)
     (repo / "pkg" / "other.py").write_text("def f(x):\n    return eval(x)\n", encoding="utf-8")
     (repo / "pkg" / "fixed.py").write_text("def g(x):\n    return int(x)\n", encoding="utf-8")
-    monkeypatch.setattr(scan, "checkout_for_breadth", lambda owner, name, sha, cache, langs: repo)
+    monkeypatch.setattr(scan, "checkout_for_breadth", lambda owner, name, sha, cache, langs, host="github.com": repo)
     rule = Rule("GHSA-a", "x", "python", RULE_YAML, status="validated",
                 validation=ValidationResult(**PASSED.__dict__))
     settings = Settings(data_dir=tmp_path, model="m", max_repair_rounds=1, github_token=None)
@@ -110,7 +110,7 @@ def test_breadth_check_records_matches_in_fixed_repo(tmp_path, monkeypatch):
 
 
 def test_breadth_check_failure_leaves_check_unrun(tmp_path, monkeypatch):
-    def boom(owner, name, sha, cache, langs):
+    def boom(owner, name, sha, cache, langs, host="github.com"):
         raise ValueError("git fetch failed")
     monkeypatch.setattr(scan, "checkout_for_breadth", boom)
     rule = Rule("GHSA-a", "x", "python", RULE_YAML, validation=ValidationResult(**PASSED.__dict__))

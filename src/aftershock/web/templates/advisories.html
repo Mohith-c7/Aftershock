@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, sev, empty %}
+{% from "_macros.html" import icon, sev, empty, pager %}
 {% block title %}Advisories{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -24,13 +24,14 @@
         <div class="meta"><span class="nowrap">{{ a.id }}</span> · {{ a.package or "unknown package" }}{% if a.ecosystem %} · {{ a.ecosystem }}{% endif %}{% if a.cwe_ids %} · {{ a.cwe_ids|join(", ") }}{% endif %}</div>
       </td>
       <td>{% for c in a.fix_commits[:2] %}<div><a class="mono" href="{{ c.url }}">{{ c.repo_slug }}@{{ c.sha[:7] }}</a></div>{% else %}<span class="subtlest">none found</span>{% endfor %}</td>
-      <td class="nowrap">{% if summary and summary.validated %}{{ summary.validated }} active{% elif summary %}<span class="subtle">{{ summary.values()|sum }} not active</span>{% else %}<span class="subtlest">none</span>{% endif %}</td>
-      <td style="text-align: right;">{% if open_by_adv[a.id] %}<a href="/advisories/{{ a.id|urlencode }}">{{ open_by_adv[a.id] }}</a>{% else %}<span class="subtlest">0</span>{% endif %}</td>
+      <td class="nowrap">{% if summary and summary.validated %}<a href="/rules?advisory={{ a.id|urlencode }}">{{ summary.validated }} active</a>{% elif summary %}<a class="subtle" href="/rules?advisory={{ a.id|urlencode }}">{{ summary.values()|sum }} not active</a>{% else %}<span class="subtlest">none</span>{% endif %}</td>
+      <td style="text-align: right;">{% if open_by_adv[a.id] %}<a href="/findings?advisory={{ a.id|urlencode }}">{{ open_by_adv[a.id] }}</a>{% else %}<span class="subtlest">0</span>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
+  <div class="table-foot" style="margin-top: 12px;"><span></span>{{ pager("/advisories", query, page_no, pages, advisories|length, total, page_size) }}</div>
   {% elif q %}
   {{ empty("No advisories match “" ~ q ~ "”", "Try a package name, a GHSA or CVE id.", "", "/advisories", "Clear search") }}
   {% else %}

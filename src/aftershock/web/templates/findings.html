@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, findings_table, empty %}
+{% from "_macros.html" import icon, findings_table, empty, pager, advisory_link %}
 {% block title %}Findings{% endblock %}
 {% block content %}
 <header class="page-head">
-  <h1>Findings</h1>
+  <h1>Findings{% if advisory %} <span class="subtle" style="font-weight: 400;">for {{ advisory_link(advisory) }}</span>{% endif %}</h1>
   <a class="btn" href="/export/findings.sarif" download>{{ icon("download") }}SARIF report</a>
 </header>
 
@@ -12,13 +12,15 @@
   <div class="toolbar">
     <nav class="tabs" aria-label="Status">
       {% for s in statuses %}
-      <a class="tab" href="/findings?status={{ s }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}"{% if status == s %} aria-current="page"{% endif %}>
+      <a class="tab" href="/findings?{{ dict(query, status=s)|urlencode }}"{% if status == s %} aria-current="page"{% endif %}>
         {{ tab_labels[s] }} <span class="badge {{ 'badge-brand' if s == 'new' and counts[s] }} n {{ 'hot' if s == 'new' and counts[s] }}" data-count="{{ s }}">{{ counts[s] }}</span></a>
       {% endfor %}
-      <a class="tab" href="/findings{% if q %}?q={{ q|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge" data-count="all">{{ all_total }}</span></a>
+      {% set no_status = dict(query) %}{% set _ = no_status.pop("status", none) %}
+      <a class="tab" href="/findings{% if no_status %}?{{ no_status|urlencode }}{% endif %}"{% if not status %} aria-current="page"{% endif %}>All <span class="badge" data-count="all">{{ all_total }}</span></a>
     </nav>
     <form method="get" action="/findings" role="search" data-filter-form>
       {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+      {% if advisory %}<input type="hidden" name="advisory" value="{{ advisory }}">{% endif %}
       <label class="search"><span class="sr-only">Search findings</span>{{ icon("search") }}
         <input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="Search" autocomplete="off" aria-keyshortcuts="/"><span class="kbd" aria-hidden="true">/</span></label>
       <label class="field">Sort
@@ -31,17 +33,11 @@
   </div>
 
   {% if findings %}
-  {{ findings_table(findings, advisories, here) }}
+  {% set can_triage = can(request, "triager") %}
+  {{ findings_table(findings, advisories, here, triage=can_triage) }}
   <div class="table-foot" style="margin-top: 12px;">
-    <span class="hint"><span class="kbd">j</span> <span class="kbd">k</span> move · <span class="kbd">Enter</span> open · <span class="kbd">c</span> confirm · <span class="kbd">d</span> dismiss · <span class="kbd">u</span> undo · <span class="kbd">?</span> all shortcuts</span>
-    <span class="actions" style="align-items: center;">
-      <span>{{ (page_no - 1) * 50 + 1 }}–<span data-range-end>{{ (page_no - 1) * 50 + findings|length }}</span> of <span data-range-total>{{ total }}</span></span>
-      {% if pages > 1 %}
-      {% set base = query.copy() %}
-      {% if page_no > 1 %}{% set _ = base.update({"page": page_no - 1}) %}<a class="btn btn-sm" href="/findings?{{ base|urlencode }}" rel="prev">Previous</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Previous</span>{% endif %}
-      {% if page_no < pages %}{% set _ = base.update({"page": page_no + 1}) %}<a class="btn btn-sm" href="/findings?{{ base|urlencode }}" rel="next">Next</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Next</span>{% endif %}
-      {% endif %}
-    </span>
+    <span class="hint"><span class="kbd">j</span> <span class="kbd">k</span> move · <span class="kbd">Enter</span> open{% if can_triage %} · <span class="kbd">c</span> confirm · <span class="kbd">d</span> dismiss · <span class="kbd">u</span> undo{% endif %} · <span class="kbd">?</span> all shortcuts</span>
+    {{ pager("/findings", query, page_no, pages, findings|length, total, page_size) }}
   </div>
   {% elif q %}
   {{ empty("No findings match “" ~ q ~ "”", "Check the spelling, or search every status.", "", "/findings?q=" ~ q|urlencode if status else "/findings", "Search all statuses" if status else "Clear search") }}

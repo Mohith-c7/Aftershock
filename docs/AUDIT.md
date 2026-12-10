@@ -125,19 +125,28 @@ ergonomics**, and **missed fix-commit URL shapes**.
 
 ## Product gaps (not bugs — roadmap)
 
-Status as of 2026-12-09:
+Status as of 2026-12-10:
 
 - **Done:** PR / diff-aware mode (`scan --diff-base`, the Action's `new-only`); negative corpus
   (`noise-check`, 12 pinned clean projects, noisy rules held for review); rule lifecycle
   (review / accept / retire with Undo); target discovery (`discover`: dependents of the affected
   package); watcher budget, notifications and exit codes; dashboard sign-in; PyPI and Docker
   packaging; Go and Java; an OWASP Top 10 / API Top 10 review (`docs/QA-FINDINGS.md`, S-01..S-09).
-- **Open:**
-  1. Non-GitHub fixes (GitLab, Bitbucket).
-  2. Roles in the dashboard (today every account can triage and accept / retire rules).
-  3. Pagination for very large finding lists (QA S-07).
-  4. Missing tests: NVD fallback, SARIF schema validation.
-  5. Rule versioning / superseding beyond retire + re-generate.
+- **Done 2026-12-10** (schema v6):
+  1. Fix commits on GitLab (gitlab.com, nested groups) and Bitbucket (bitbucket.org), from OSV
+     references, OSV GIT ranges and NVD; downloads, caching and the breadth-check clone per host.
+     Self-hosted forges stay out on purpose (fixed hosts). `tests/test_forges.py`.
+  2. Dashboard roles viewer / triager / admin, checked on the server for every change; accounts
+     from before roles stay admins (QA S-06). `tests/test_roles.py`.
+  3. Dashboard lists filtered, sorted, counted and paged in SQL; no page loads a whole table
+     (QA S-07). `tests/test_pagination.py`.
+  4. Tests for the NVD fallback (over a fake HTTP server) and SARIF output validated against the
+     official OASIS SARIF 2.1.0 schema. `tests/test_nvd_fallback_sarif_schema.py`.
+  5. Rule versions: "superseded by" links, at most one active version per (advisory, rule id),
+     restore an older version, `replace-rule` for a regenerated rule with a new id.
+     `tests/test_rule_versions.py`.
+- **Open:** nothing from this list. Known limits: self-hosted GitLab / Gitea fixes are skipped;
+  exports (rule pack, SARIF) still read every active rule / finding, as a download should.
 
 ## Checked and clean
 

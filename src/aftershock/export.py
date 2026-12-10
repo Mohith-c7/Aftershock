@@ -146,7 +146,7 @@ def pack_rules(rules: list[Rule], advisories: dict[str, Advisory], status: str =
         if _policy_ok(sem_rule):
             by_id[str(sem_rule["id"])] = sem_rule
     fresh: set[str] = set()
-    for rule in sorted((r for r in rules if r.status == status), key=_rule_sort_key):
+    for rule in sorted((r for r in rules if r.status == status and r.superseded_by is None), key=_rule_sort_key):
         config = yaml.safe_load(rule.yaml) or {}
         for sem_rule in config.get("rules") or []:
             if not _policy_ok(sem_rule):

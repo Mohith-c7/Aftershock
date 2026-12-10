@@ -77,9 +77,9 @@ def test_slack_text_cannot_ping_or_hide_links():
 
 @pytest.mark.parametrize("owner,repo", [("..", "x"), ("o", "."), ("o", "r/../../user"), ("o%2f..", "r"), ("", "r")])
 def test_github_names_from_advisories_are_checked_before_any_request(owner, repo, tmp_path):
-    with pytest.raises(ValueError, match="not a GitHub"):
+    with pytest.raises(ValueError, match="not a valid owner"):
         github.fetch_file(owner, repo, "abc", "a.py", tmp_path, token="t")
-    with pytest.raises(ValueError, match="not a GitHub"):
+    with pytest.raises(ValueError, match="not a valid owner"):
         github.fetch_patch(FixCommit(owner=owner, repo=repo, sha="a" * 40), tmp_path, token="t")
 
 
@@ -131,7 +131,7 @@ def test_sign_in_answers_busy_instead_of_queueing(tmp_path):
     from aftershock.web.app import create_app
 
     store = Store(tmp_path / "a.db")
-    store.add_user("alice", auth.hash_password("correct horse battery"))
+    store.add_user("alice", auth.hash_password("correct horse battery"), role="admin")
     store.close()
     c = TestClient(create_app(tmp_path / "a.db"), base_url="http://127.0.0.1", follow_redirects=False)
     taken = 0

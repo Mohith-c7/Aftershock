@@ -5,14 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+# Code hosts Aftershock fetches fix commits from. Fixed list: advisory data never chooses the host.
+FORGE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org")
+
+
 @dataclass
 class FixCommit:
-    """A candidate fix commit for an advisory, hosted on GitHub."""
+    """A candidate fix commit for an advisory, on GitHub, GitLab or Bitbucket.
+
+    `owner` is the GitHub owner, the Bitbucket workspace, or the GitLab namespace (which may be a
+    nested group path such as "group/subgroup")."""
 
     owner: str
     repo: str
     sha: str
     source: str = "osv"  # where we learned about it: osv | nvd | manual
+    host: str = "github.com"  # one of FORGE_HOSTS
 
     @property
     def repo_slug(self) -> str:
@@ -20,6 +28,10 @@ class FixCommit:
 
     @property
     def url(self) -> str:
+        if self.host == "gitlab.com":
+            return f"https://gitlab.com/{self.owner}/{self.repo}/-/commit/{self.sha}"
+        if self.host == "bitbucket.org":
+            return f"https://bitbucket.org/{self.owner}/{self.repo}/commits/{self.sha}"
         return f"https://github.com/{self.owner}/{self.repo}/commit/{self.sha}"
 
 
@@ -157,6 +169,19 @@ class Rule:
     id: int | None = None  # database id
     commit_url: str = ""  # fix commit the rule was validated against
     created_at: str = ""  # UTC, from the database
+    superseded_by: int | None = None  # database id of the newer version that replaced this one
+    reviewed_by: str = ""  # dashboard account that last accepted / retired / restored it
+    reviewed_at: str = ""
+
+    @property
+    def active(self) -> bool:
+        """Used by scans, the watcher and the rule pack: validated and not replaced."""
+        return self.status == "validated" and self.superseded_by is None
+
+    @property
+    def state(self) -> str:
+        """Status as shown to people: a replaced rule is "superseded" whatever its status."""
+        return "superseded" if self.superseded_by is not None else self.status
 
 
 @dataclass

@@ -32,6 +32,12 @@ _HASH_SLOTS = threading.BoundedSemaphore(4)
 LOGIN_SLOTS = threading.BoundedSemaphore(4)
 SESSION_IDLE_MINUTES = 30
 SESSION_MAX_HOURS = 8
+# Dashboard roles, least to most access; each can do everything the ones before it can.
+#   viewer:  read everything, download the rule pack and SARIF report
+#   triager: also confirm / dismiss / reopen findings
+#   admin:   also accept, retire and restore rules (what scans and CI enforce)
+# Accounts are managed with the CLI only, so no dashboard role can create accounts or change roles.
+ROLES = ("viewer", "triager", "admin")
 COOKIE = "aftershock_session"
 COOKIE_HTTPS = "__Host-aftershock_session"  # browser enforces Secure, Path=/, no Domain
 # Common passwords of 15+ characters (shorter ones fail the length check anyway) plus words tied
@@ -48,6 +54,11 @@ _CONTEXT = ("aftershock", "semgrep", "dashboard", "password", "passwort", "letme
 # Compared against when the username does not exist, so a wrong name takes as long as a wrong
 # password and response times do not reveal which accounts exist.
 _DUMMY = None
+
+
+def has_role(role: str | None, needed: str) -> bool:
+    """True if `role` grants at least `needed`. Unknown roles grant nothing (fail closed)."""
+    return role in ROLES and needed in ROLES and ROLES.index(role) >= ROLES.index(needed)
 
 
 def check_username(name: str) -> str:

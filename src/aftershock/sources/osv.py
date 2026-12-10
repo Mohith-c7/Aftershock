@@ -10,12 +10,11 @@ import httpx
 
 from aftershock.models import Advisory, FixCommit
 from aftershock.sources import (
-    REPO_URL_RE,
     client_scope,
     commits_from_urls,
     dedupe_commits,
     get,
-    normalize_repo,
+    parse_repo_url,
 )
 
 API_URL = "https://api.osv.dev/v1/vulns/{id}"
@@ -41,7 +40,8 @@ def _affected(record: dict) -> list[dict]:
 
 
 def extract_fix_commits(record: dict) -> list[FixCommit]:
-    """GitHub fix commits from all reference URLs (any type) plus GIT-range `fixed` SHAs.
+    """GitHub / GitLab / Bitbucket fix commits from all reference URLs (any type) plus GIT-range
+    `fixed` SHAs.
 
     GIT ranges are read from every `affected[]` entry, not just the first package.
     """
@@ -51,16 +51,16 @@ def extract_fix_commits(record: dict) -> list[FixCommit]:
         for rng in affected.get("ranges") or []:
             if rng.get("type") != "GIT":
                 continue
-            m = REPO_URL_RE.search(rng.get("repo") or "")
-            if not m:
-                log.info("%s: ignoring GIT range on a non-GitHub repo: %s",
+            parsed = parse_repo_url(rng.get("repo") or "")
+            if not parsed:
+                log.info("%s: ignoring GIT range on a repository outside GitHub, GitLab and Bitbucket: %s",
                          record.get("id", "?"), rng.get("repo"))
                 continue
-            owner, repo = normalize_repo(*m.groups())
+            host, owner, repo = parsed
             for event in rng.get("events") or []:
                 sha = (event.get("fixed") or "").lower()
                 if _HEX_SHA.fullmatch(sha):  # untrusted data: only real commit ids
-                    commits.append(FixCommit(owner, repo, sha, "osv"))
+                    commits.append(FixCommit(owner, repo, sha, "osv", host))
     return dedupe_commits(commits)
 
 

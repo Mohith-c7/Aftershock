@@ -16,9 +16,11 @@
       </div>
     </div>
     <div class="actions">
+      {% if can(request, "triager") %}
       {% if f.status != "confirmed" %}{{ triage_form(f, "confirmed", "Confirm", here, "btn-primary", "") }}{% endif %}
       {% if f.status != "dismissed" %}{{ triage_form(f, "dismissed", "Dismiss", here, "", "") }}{% endif %}
       {% if f.status != "new" %}{{ triage_form(f, "new", "Reopen", here, "btn-subtle", "") }}{% endif %}
+      {% endif %}
       <button type="button" class="btn btn-icon" data-copy-url aria-label="Copy link to this finding" title="Copy link">{{ icon("link") }}</button>
     </div>
   </div>

@@ -48,10 +48,12 @@ def test_extract_normalizes_and_handles_suffixes():
         ]}],
     }
     commits = osv.extract_fix_commits(record)
-    assert [(c.owner, c.repo, c.sha) for c in commits] == [
+    assert [(c.host, c.owner, c.repo, c.sha) for c in commits] == [
         # the full 40-hex sha replaces its 7-char abbreviation (audit #26)
-        ("owner", "repo", "abcdef1234567890abcdef1234567890abcdef12"),
-        ("other", "lib", "1234567890"),
+        ("github.com", "owner", "repo", "abcdef1234567890abcdef1234567890abcdef12"),
+        ("gitlab.com", "o", "r", "abcdef1234"),
+        ("github.com", "other", "lib", "1234567890"),
+        ("gitlab.com", "x", "y", "aaaaaaa"),
     ]
 
 

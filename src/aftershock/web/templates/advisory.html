@@ -37,9 +37,9 @@
 </section>
 
 <section aria-labelledby="findings-h">
-  <div class="section-head"><h2 id="findings-h">Findings ({{ findings|length }})</h2></div>
+  <div class="section-head"><h2 id="findings-h">Findings ({{ n_findings }})</h2>{% if n_findings > findings|length %}<a href="/findings?advisory={{ advisory.id|urlencode }}">View all {{ n_findings }}</a>{% endif %}</div>
   {% if findings %}
-  {{ findings_table(findings, advisories, here) }}
+  {{ findings_table(findings, advisories, here, triage=can(request, "triager")) }}
   {% else %}
   {{ empty("No findings for this advisory", "Scan your code with its rules.", "aftershock scan ./my-service --advisory " ~ advisory.id) }}
   {% endif %}

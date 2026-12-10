@@ -29,14 +29,39 @@ COMMIT_URL_RE = re.compile(
     r")(?P<sha>[0-9a-f]{7,40})(?:\.(?:patch|diff))?/?(?:[?#]\S*)?$",
     re.IGNORECASE,
 )
-# References that look like a fix link but that we cannot use (compare ranges, GitLab, Bitbucket,
-# self-hosted forges, malformed GitHub links). They are logged so dropped refs stay visible.
+# One GitLab / Bitbucket path segment. GitLab paths start with a letter, digit or "_" (so the "-"
+# in "/-/commit/" is never taken for a group), and groups nest at most a few levels deep.
+_SEG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"
+_TAIL = r"(?P<sha>[0-9a-f]{7,40})(?:\.(?:patch|diff))?/?(?:[?#]\S*)?$"
+# https://gitlab.com/group[/subgroup...]/project/-/commit/<sha>  (also the older form without "/-")
+GITLAB_COMMIT_RE = re.compile(
+    rf"^(?:https?://)?(?:www\.)?gitlab\.com/(?P<ns>{_SEG}(?:/{_SEG}){{0,5}})/(?P<repo>{_SEG})/(?:-/)?commit/{_TAIL}",
+    re.IGNORECASE,
+)
+# https://bitbucket.org/workspace/repo/commits/<sha>  .../commit/<sha>  .../pull-requests/N/commits/<sha>
+BITBUCKET_COMMIT_RE = re.compile(
+    rf"^(?:https?://)?(?:www\.)?bitbucket\.org/(?P<owner>{_SEG})/(?P<repo>{_SEG})/"
+    rf"(?:commits?|pull-requests/\d+/commits)/{_TAIL}",
+    re.IGNORECASE,
+)
+# References that look like a fix link but that we cannot use (compare ranges, self-hosted forges,
+# malformed links). They are logged so dropped refs stay visible.
 _FIXLIKE_RE = re.compile(r"/(?:-/)?commits?/|/compare/|/pull-requests?/\d+/commits?/", re.IGNORECASE)
 # A GitHub repo URL as used in OSV GIT ranges: https://github.com/o/r(.git), git@github.com:o/r
 REPO_URL_RE = re.compile(
     r"^(?:(?:https?|git|ssh)://(?:git@)?|git@)?(?:www\.)?github\.com[/:]"
     r"([^/\s?#]+)/([^/\s#?]+?)(?:\.git)?/?$",
     re.IGNORECASE,
+)
+# The same for GitLab (nested groups) and Bitbucket.
+_GIT_PREFIX = r"^(?:(?:https?|git|ssh)://(?:git@)?|git@)?(?:www\.)?"
+_FORGE_REPO_RES = (
+    ("gitlab.com", re.compile(
+        rf"{_GIT_PREFIX}gitlab\.com[/:](?P<owner>{_SEG}(?:/{_SEG}){{0,5}})/(?P<repo>{_SEG}?)(?:\.git)?/?$",
+        re.IGNORECASE)),
+    ("bitbucket.org", re.compile(
+        rf"{_GIT_PREFIX}bitbucket\.org[/:](?P<owner>{_SEG})/(?P<repo>{_SEG}?)(?:\.git)?/?$",
+        re.IGNORECASE)),
 )
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 _MIN_ABBREV = 7
@@ -51,6 +76,39 @@ def parse_commit_url(url: str) -> tuple[str, str, str] | None:
     repo = m.group("repo") or m.group("api_repo")
     owner, repo = normalize_repo(owner, repo)
     return owner, repo, m.group("sha").lower()
+
+
+def _dotless(*parts: str) -> bool:
+    """No path segment may be "." or ".." (it would walk out of the repository's URL)."""
+    return all(set(seg) != {"."} for part in parts for seg in part.split("/"))
+
+
+def parse_fix_url(url: str) -> tuple[str, str, str, str] | None:
+    """(host, owner, repo, sha) of a fix-commit URL on GitHub, GitLab or Bitbucket; else None."""
+    url = (url or "").strip()
+    gh = parse_commit_url(url)
+    if gh:
+        return ("github.com", *gh)
+    for host, rx, owner_group in (("gitlab.com", GITLAB_COMMIT_RE, "ns"),
+                                  ("bitbucket.org", BITBUCKET_COMMIT_RE, "owner")):
+        m = rx.match(url)
+        if m and _dotless(m.group(owner_group), m.group("repo")):
+            owner, repo = normalize_repo(m.group(owner_group), m.group("repo"))
+            return host, owner, repo, m.group("sha").lower()
+    return None
+
+
+def parse_repo_url(url: str) -> tuple[str, str, str] | None:
+    """(host, owner, repo) of a repository URL on GitHub, GitLab or Bitbucket (OSV GIT ranges)."""
+    url = (url or "").strip()
+    m = REPO_URL_RE.match(url)
+    if m:
+        return ("github.com", *normalize_repo(*m.groups()))
+    for host, rx in _FORGE_REPO_RES:
+        m = rx.match(url)
+        if m and m.group("repo") and _dotless(m.group("owner"), m.group("repo")):
+            return (host, *normalize_repo(m.group("owner"), m.group("repo")))
+    return None
 
 
 def make_client(headers: dict[str, str] | None = None) -> httpx.Client:
@@ -98,18 +156,19 @@ def normalize_repo(owner: str, repo: str) -> tuple[str, str]:
 
 
 def commits_from_urls(urls: list[str], source: str) -> list[FixCommit]:
-    """Every GitHub commit URL in `urls`, as FixCommits (deduped).
+    """Every GitHub, GitLab or Bitbucket commit URL in `urls`, as FixCommits (deduped).
 
-    Links that look like fixes but are not usable GitHub commit URLs (compare ranges, GitLab,
-    Bitbucket, look-alike hosts) are skipped and logged.
+    Links that look like fixes but are not usable commit URLs (compare ranges, self-hosted forges,
+    look-alike hosts) are skipped and logged.
     """
     out = []
     for url in urls:
-        parsed = parse_commit_url(url)
+        parsed = parse_fix_url(url)
         if parsed:
-            out.append(FixCommit(*parsed, source))
+            host, owner, repo, sha = parsed
+            out.append(FixCommit(owner, repo, sha, source, host))
         elif url and _FIXLIKE_RE.search(url):
-            log.info("ignoring reference that looks like a fix link but is not a GitHub commit: %s", url)
+            log.info("ignoring reference that looks like a fix link but is not a usable commit: %s", url)
     return dedupe_commits(out)
 
 
@@ -124,27 +183,27 @@ def _is_abbrev_of(short: str, full: str) -> bool:
 
 
 def dedupe_commits(commits: list[FixCommit]) -> list[FixCommit]:
-    """Drop duplicate commits per (owner, repo), first-seen order and source.
+    """Drop duplicate commits per (host, owner, repo), first-seen order and source.
 
     An abbreviated sha (>= 7 chars) is merged into the full 40-hex sha it abbreviates, and the
     full sha is kept. Two different shas where one merely prefixes the other (e.g. 'abcdef1' and
     'abcdef1999999') are both kept, and so is an abbreviation that matches several full shas.
     """
-    full: dict[tuple[str, str], set[str]] = {}
+    full: dict[tuple[str, str, str], set[str]] = {}
     for c in commits:
         sha = c.sha.lower()
         if _FULL_SHA_RE.fullmatch(sha):
-            full.setdefault((c.owner, c.repo), set()).add(sha)
+            full.setdefault((c.host, c.owner, c.repo), set()).add(sha)
 
     def canonical(c: FixCommit) -> str:
         sha = c.sha.lower()
-        matches = [f for f in full.get((c.owner, c.repo), ()) if _is_abbrev_of(sha, f)]
+        matches = [f for f in full.get((c.host, c.owner, c.repo), ()) if _is_abbrev_of(sha, f)]
         return matches[0] if len(matches) == 1 else sha
 
-    out: dict[tuple[str, str, str], FixCommit] = {}
+    out: dict[tuple[str, str, str, str], FixCommit] = {}
     for c in commits:
         sha = canonical(c)
-        key = (c.owner, c.repo, sha)
+        key = (c.host, c.owner, c.repo, sha)
         if key not in out:
-            out[key] = c if c.sha == sha else FixCommit(c.owner, c.repo, sha, c.source)
+            out[key] = c if c.sha == sha else FixCommit(c.owner, c.repo, sha, c.source, c.host)
     return list(out.values())

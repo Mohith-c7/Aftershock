@@ -16,7 +16,13 @@
       </div>
     </div>
     <div class="actions">
-      {% if rule.status == "review" %}
+      {% if not can(request, "admin") %}
+      {% elif rule.superseded_by is not none %}
+      {% if v and v.passed and rule.status != "draft" %}
+      <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
+        <input type="hidden" name="status" value="validated"><button type="submit" class="btn">Restore this version</button></form>
+      {% endif %}
+      {% elif rule.status == "review" %}
       <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
         <input type="hidden" name="status" value="validated"><button type="submit" class="btn btn-primary">Accept rule</button></form>
       <form class="inline" method="post" action="/rules/{{ rule.id }}/status" data-rule-status>
@@ -32,7 +38,15 @@
   </div>
 </header>
 
-{% if rule.status == "review" %}
+{% if rule.superseded_by is not none %}
+{% set newer = versions|selectattr("1.id", "equalto", rule.superseded_by)|first %}
+<div class="notice" role="note">{{ state_icon("info") }}<div><strong>A newer version replaced this rule.</strong>
+  Scans and the rule pack use <a href="/rules/{{ rule.superseded_by }}">{% if newer %}version {{ newer[0] }} (#{{ rule.superseded_by }}){% else %}#{{ rule.superseded_by }}{% endif %}</a> instead.
+  {% if v and v.passed and rule.status != "draft" %}{% if can(request, "admin") %}Restoring this version makes it the active one again; the version that replaced it becomes superseded.{% else %}An admin can restore this version.{% endif %}{% endif %}</div></div>
+{% elif rule.status == "review" and active_version %}
+<div class="notice" role="note">{{ state_icon("info") }}<div>Version {{ active_version[0] }} (<a href="/rules/{{ active_version[1].id }}">#{{ active_version[1].id }}</a>) is active now. Accepting this one replaces it.</div></div>
+{% endif %}
+{% if rule.status == "review" and rule.superseded_by is none %}
 <div class="notice warn" role="note">{{ state_icon("warn") }}<div><strong>This rule needs your review.</strong> It passed validation, but it also matches
   {% if v.fixed_repo_matches > 0 %}{{ v.fixed_repo_matches }} place{{ '' if v.fixed_repo_matches == 1 else 's' }} in the repository after the fix{% endif %}
   {%- if v.fixed_repo_matches > 0 and v.corpus_matches > 0 %} and {% endif %}
@@ -90,9 +104,25 @@
         {% if others %}<dt>{{ "Other fixes" if rule.commit_url else "Advisory fixes" }}</dt><dd>{% for c in others %}<a class="mono" href="{{ c.url }}">{{ c.sha[:7] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
         <dt>Claude rounds</dt><dd>{{ rule.rounds }}</dd>
         <dt>Findings</dt><dd>{% if n_findings %}<a href="/advisories/{{ rule.advisory_id|urlencode }}">{{ n_findings }}</a>{% else %}None{% endif %}</dd>
-        <dt>Used by</dt><dd>{{ "Scans and the rule pack" if rule.status == "validated" else "Nothing until you accept it" if rule.status == "review" else "Nothing (not active)" }}</dd>
+        <dt>Used by</dt><dd>{{ "Scans and the rule pack" if rule.active else "Nothing (replaced by a newer version)" if rule.superseded_by is not none else "Nothing until you accept it" if rule.status == "review" else "Nothing (not active)" }}</dd>
+        {% if rule.reviewed_by %}<dt>Last reviewed</dt><dd>{{ rule.reviewed_by }}{% if rule.reviewed_at %} · {{ ago(rule.reviewed_at) }}{% endif %}</dd>{% endif %}
       </dl>
     </section>
+    {% if versions|length > 1 %}
+    <section aria-labelledby="ver-h">
+      <h2 id="ver-h" style="margin-bottom: 8px;">Versions</h2>
+      <ol class="versions">
+        {% for n, r in versions|reverse %}
+        <li{% if r.id == rule.id %} aria-current="true"{% endif %}>
+          <span class="ver-n">v{{ n }}</span>
+          {% if r.id == rule.id %}<span class="ver-id">#{{ r.id }} · this page</span>{% else %}<a class="ver-id" href="/rules/{{ r.id }}">#{{ r.id }}</a>{% endif %}
+          {{ rule_status(r) }}
+          <span class="ver-when subtle">{{ ago(r.created_at) }}</span>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endif %}
     {% set ex = rule.explanation|explain %}
     {% if ex %}
     <section aria-labelledby="what-h">

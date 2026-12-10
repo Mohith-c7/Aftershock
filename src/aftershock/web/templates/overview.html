@@ -37,13 +37,13 @@
             <a class="title" href="/findings/{{ f.id }}">{{ finding_title(f, advisories) }}</a>
             <div class="meta"><span class="mono small">{{ f.path }}:{{ f.start_line }}</span> · {{ f.target }}{% if a and a.package %} · {{ a.package }}{% endif %}{% if f.created_at %} · {{ ago(f.created_at) }}{% endif %}</div>
           </td>
-          <td class="col-actions">{{ triage_actions(f, here) }}</td>
+          <td class="col-actions">{% if can(request, "triager") %}{{ triage_actions(f, here) }}{% endif %}</td>
         </tr>
         {% endfor %}
         </tbody>
       </table>
       </div>
-      <p class="table-foot" style="margin-top: 12px;"><span>Select a row with <span class="kbd">j</span> <span class="kbd">k</span>, then <span class="kbd">c</span> confirm or <span class="kbd">d</span> dismiss.</span></p>
+      {% if can(request, "triager") %}<p class="table-foot" style="margin-top: 12px;"><span>Select a row with <span class="kbd">j</span> <span class="kbd">k</span>, then <span class="kbd">c</span> confirm or <span class="kbd">d</span> dismiss.</span></p>{% endif %}
       {% elif n_findings %}
       {{ empty("You're all caught up", "Every finding has been confirmed or dismissed. New ones appear here after a scan.", "", "/findings?status=confirmed", "View confirmed findings") }}
       {% else %}

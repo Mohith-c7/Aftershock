@@ -50,7 +50,8 @@
 
 {% macro rule_status(rule) -%}
 {%- set v = rule.validation -%}
-{%- if rule.status == "validated" -%}<span class="loz loz-active">Active</span>
+{%- if rule.superseded_by is not none -%}<span class="loz" title="Replaced by a newer version (#{{ rule.superseded_by }})">Superseded</span>
+{%- elif rule.status == "validated" -%}<span class="loz loz-active">Active</span>
 {%- elif rule.status == "review" -%}<span class="loz loz-warn" title="Passed validation but also matches code after the fix">Needs review</span>
 {%- elif rule.status == "rejected" and v and v.passed -%}<span class="loz">Retired</span>
 {%- elif rule.status == "rejected" -%}<span class="loz loz-confirmed">Failed</span>
@@ -97,7 +98,7 @@
 {{ (a.summary if a and a.summary else f.advisory_id) }}
 {%- endmacro %}
 
-{% macro findings_table(findings, advisories, here, show_target=True) -%}
+{% macro findings_table(findings, advisories, here, show_target=True, triage=True) -%}
 <div class="table-wrap">
 <table class="table stack" data-findings>
   <thead><tr>
@@ -118,12 +119,24 @@
       {% if show_target %}<div class="meta">{{ f.target }}</div>{% endif %}
     </td>
     <td>{{ finding_status(f.status) }}</td>
-    <td class="col-actions">{{ triage_actions(f, here) }}</td>
+    <td class="col-actions">{% if triage %}{{ triage_actions(f, here) }}{% endif %}</td>
   </tr>
   {%- endfor %}
   </tbody>
 </table>
 </div>
+{%- endmacro %}
+
+{# "1–50 of 230" plus Previous / Next links that keep the page's filters (`query`). #}
+{% macro pager(path, query, page_no, pages, shown, total, page_size) -%}
+<span class="actions" style="align-items: center;">
+  <span>{{ (page_no - 1) * page_size + 1 }}–<span data-range-end>{{ (page_no - 1) * page_size + shown }}</span> of <span data-range-total>{{ total }}</span></span>
+  {% if pages > 1 %}
+  {% set prev_q = dict(query, page=page_no - 1) %}{% set next_q = dict(query, page=page_no + 1) %}
+  {% if page_no > 1 %}<a class="btn btn-sm" href="{{ path }}?{{ prev_q|urlencode }}" rel="prev">Previous</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Previous</span>{% endif %}
+  {% if page_no < pages %}<a class="btn btn-sm" href="{{ path }}?{{ next_q|urlencode }}" rel="next">Next</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Next</span>{% endif %}
+  {% endif %}
+</span>
 {%- endmacro %}
 
 {% macro empty(title, text, command="", action_href="", action_label="") -%}
